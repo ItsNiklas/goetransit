@@ -380,6 +380,7 @@ function clearLayers(s) {
   if (s.layers.band) ribbonGroup.removeLayer(s.layers.band);
   if (s.layers.now) ribbonGroup.removeLayer(s.layers.now);
   if (s.layers.gtrack) ribbonGroup.removeLayer(s.layers.gtrack);
+  if (s.layers.htrack) ribbonGroup.removeLayer(s.layers.htrack);
   if (s.layers.labels) for (const m of s.layers.labels) ribbonGroup.removeLayer(m);
   s.layers = {};
 }
@@ -404,11 +405,15 @@ function ensureLayers(s) {
     s.layers.now = L.circleMarker(s.displayed.ribbon[0] || [0,0], {
       color: '#fff', fillColor: s.color, fillOpacity: 1, weight: 2, radius: 7,
     }).addTo(ribbonGroup);
-    s.layers.now.bindTooltip('', { permanent: true, direction: 'right', offset: [10, 0] });
+    // Hover-only label by default; the selected plane gets a permanent one below.
+    s.layers.now.bindTooltip(s.callsign, { direction: 'right', offset: [10, 0] });
     s.layers.now.on('click', (e) => { L.DomEvent.stopPropagation(e); selectAircraft(s.hex); });
     s.layers.labels = [];
   }
-  // Selected aircraft gets a dotted "predicted ground track" overlay.
+  // Selected aircraft gets:
+  //   - dotted "predicted ground track" polyline (future arc).
+  //   - solid past-trail polyline drawn from history points.
+  //   - permanent tooltip on the now-marker with callsign + FL.
   if (selectedHex === s.hex) {
     if (!s.layers.gtrack) {
       s.layers.gtrack = L.polyline(s.target.track, {
@@ -417,9 +422,32 @@ function ensureLayers(s) {
     } else {
       s.layers.gtrack.setLatLngs(s.target.track);
     }
-  } else if (s.layers.gtrack) {
-    ribbonGroup.removeLayer(s.layers.gtrack);
-    s.layers.gtrack = null;
+    const hist = (s.history || []).map(h => [h.lat, h.lon]);
+    if (hist.length >= 2) {
+      if (!s.layers.htrack) {
+        s.layers.htrack = L.polyline(hist, {
+          color: s.color, weight: 2.5, opacity: 0.55,
+        }).addTo(ribbonGroup);
+      } else {
+        s.layers.htrack.setLatLngs(hist);
+      }
+    } else if (s.layers.htrack) {
+      ribbonGroup.removeLayer(s.layers.htrack);
+      s.layers.htrack = null;
+    }
+    // Permanent label with extra info for the selected plane.
+    const fl = Math.round((s.a.alt_baro || 0) / 100);
+    const trkRate = (s.a.track_rate || 0);
+    const turning = Math.abs(trkRate) > 0.1 ? ` · ${trkRate > 0 ? '↻' : '↺'} ${trkRate.toFixed(1)}°/s` : '';
+    s.layers.now.unbindTooltip();
+    s.layers.now.bindTooltip(`${s.callsign} ${s.a.t || ''} · FL${fl}${turning}`,
+      { permanent: true, direction: 'right', offset: [10, 0] });
+  } else {
+    if (s.layers.gtrack)  { ribbonGroup.removeLayer(s.layers.gtrack);  s.layers.gtrack = null; }
+    if (s.layers.htrack)  { ribbonGroup.removeLayer(s.layers.htrack);  s.layers.htrack = null; }
+    // Hover-only label otherwise.
+    s.layers.now.unbindTooltip();
+    s.layers.now.bindTooltip(s.callsign, { direction: 'right', offset: [10, 0] });
   }
   // Dim non-selected when something is selected.
   const dim = selectedHex !== null && selectedHex !== s.hex;
@@ -647,15 +675,22 @@ async function pollOnce() {
   try {
     const data = await pollAdsb(GOE[0], GOE[1], 60);
     lastPoll = data;
+    const HISTORY_MAX = 60;     // ~6 minutes at 6s polls
     for (const a of data.ac) {
       if (a.lat == null || a.lon == null) continue;
       const callsign = (a.flight || a.r || a.hex).trim();
       const prev = acState.get(a.hex);
-      const state = prev || { hex: a.hex, color: hexColor(a.hex), layers: {} };
+      const state = prev || { hex: a.hex, color: hexColor(a.hex), layers: {}, history: [] };
       state.a = a;
       state.callsign = callsign;
       state.t0_ms = data.now_ms;
       state.lastSeen_ms = Date.now();
+      // Push position into history (de-dupe near-identical consecutive points).
+      const last = state.history[state.history.length - 1];
+      if (!last || Math.abs(last.lat - a.lat) > 1e-5 || Math.abs(last.lon - a.lon) > 1e-5) {
+        state.history.push({ lat: a.lat, lon: a.lon, t_ms: data.now_ms });
+        if (state.history.length > HISTORY_MAX) state.history.shift();
+      }
       acState.set(a.hex, state);
     }
     const cutoff = Date.now() - 13000;
