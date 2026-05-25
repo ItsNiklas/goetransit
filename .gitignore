@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+
+# Secrets — never commit
+credentials.json
+.env*
+
+# Runtime artefacts
+data/cache/
+data/log.jsonl
+data/points.json
+data/tracks.geojson
+fetch_opensky.log
+server.log
+nohup.out
+
+# data/waypoints.geojson and data/airways.geojson ARE committed — the static
+# site needs them at runtime.

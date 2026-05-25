@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Göttingen live transit predictor</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body { height: 100%; margin: 0; }
+    #map { height: 100%; }
+    .panel {
+      background: #fffd; padding: 10px 12px; font: 13px/1.4 system-ui, sans-serif;
+      border-radius: 6px; box-shadow: 0 1px 6px #0004; min-width: 250px;
+      max-height: calc(100vh - 30px); overflow-y: auto;
+    }
+    .panel h3 { margin: 0 0 6px; font-size: 14px; }
+    .panel h4 { margin: 6px 0 4px; font-size: 12px; color: #555; }
+    .panel label { display: block; margin: 6px 0 2px; color: #444; }
+    .panel input[type=range] { width: 100%; height: 28px; }
+    .panel input[type=number] { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; }
+    .panel .row { display: flex; gap: 6px; align-items: center; }
+    .panel button { padding: 6px 10px; font: inherit; min-height: 32px; }
+    .panel .status {
+      margin-top: 8px; padding-top: 6px; border-top: 1px solid #ddd;
+      font-variant-numeric: tabular-nums; color: #555;
+    }
+    .sidebar {
+      position: absolute; right: 10px; top: 10px; bottom: 10px; width: 260px;
+      background: #fffd; padding: 8px 10px; font: 13px/1.4 system-ui, sans-serif;
+      border-radius: 6px; box-shadow: 0 1px 6px #0004;
+      overflow-y: auto; z-index: 1000;
+    }
+    .sidebar h3 { margin: 0 0 6px; font-size: 14px; }
+    .ac-row {
+      padding: 8px 6px; border-bottom: 1px solid #eee; cursor: pointer;
+      font-variant-numeric: tabular-nums; display: flex; gap: 6px; align-items: center;
+    }
+    .ac-row:hover { background: #f3f6ff; }
+    .ac-row .cs { font-weight: 600; min-width: 60px; }
+    .ac-row .eta { color: #c40; min-width: 50px; }
+    .ac-row .meta { color: #888; flex: 1; text-align: right; font-size: 11px; }
+    .ac-row .swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .legend {
+      background: #fffe; padding: 6px 10px; font: 12px/1.3 system-ui, sans-serif;
+      border-radius: 4px; box-shadow: 0 1px 4px #0003;
+    }
+    .legend b { display: block; margin-bottom: 4px; }
+    /* Time-label pills along the ribbon */
+    .time-label {
+      background: #fffe; padding: 1px 4px; border-radius: 8px;
+      font: 10px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+      color: #333; white-space: nowrap; pointer-events: none;
+      box-shadow: 0 1px 2px #0002;
+    }
+    .plane-marker { background: transparent !important; border: none !important; }
+
+    /* Mobile drawer toggles — visible only on narrow screens. */
+    .drawer-toggle {
+      position: absolute; top: 10px; z-index: 1100; display: none;
+      width: 44px; height: 44px; border-radius: 22px; border: none;
+      background: #fffd; box-shadow: 0 2px 6px #0004; cursor: pointer;
+      font: 20px/1 system-ui, sans-serif; padding: 0;
+    }
+    #toggle-panel  { left: 10px; }
+    #toggle-side   { right: 10px; }
+    .panel-hidden, .sidebar-hidden { display: none !important; }
+
+    @media (max-width: 700px) {
+      .drawer-toggle { display: block; }
+      /* Panel becomes a bottom sheet */
+      .leaflet-control-container .leaflet-top.leaflet-left { top: 64px; }
+      .panel {
+        position: fixed; left: 10px; right: 10px; bottom: 10px; top: auto;
+        max-height: 60vh; max-width: none; min-width: 0;
+      }
+      /* Hide the Leaflet control wrapper around our panel so it doesn't double-position */
+      .leaflet-control { margin: 0 !important; }
+      /* Sidebar becomes a bottom sheet on the opposite side */
+      .sidebar {
+        left: 10px; right: 10px; top: auto; bottom: 10px; width: auto;
+        max-height: 50vh;
+      }
+      /* Hide both by default on mobile; toggles show them. */
+      .panel { display: none; }
+      .sidebar { display: none; }
+      .panel.open { display: block; }
+      .sidebar.open { display: block; }
+      /* Hide the legend on mobile (low information density) */
+      .legend { display: none; }
+    }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<button id="toggle-panel" class="drawer-toggle" aria-label="toggle controls">⚙</button>
+<button id="toggle-side"  class="drawer-toggle" aria-label="toggle list">≡</button>
+<div id="sidebar" class="sidebar">
+  <h3>Upcoming transits</h3>
+  <div id="ac-list" style="font-size:11px;color:#888">(waiting for ADS-B…)</div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/suncalc@1.9.0/suncalc.js"></script>
+<script src="transit_math.js"></script>
+<script src="live_adsb.js"></script>
+<script>
+const GOE = [51.5413, 9.9158];
+const LOC_KEY = 'goetransit-user-latlng';
+const { pollAdsb, passes, predict, ribbon, nowTarget, hexColor, minDist } = LiveADSB;
+const { haversine } = TransitMath;
+
+const map = L.map('map', { center: GOE, zoom: 10 });
+L.control.scale({ imperial: false }).addTo(map);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+  { maxZoom: 19, attribution: '© OpenStreetMap, © CartoDB' }).addTo(map);
+
+// ---- user reference marker + reach radius ----
+function loadStoredLatLng() {
+  try {
+    const s = localStorage.getItem(LOC_KEY);
+    if (!s) return null;
+    const o = JSON.parse(s);
+    if (typeof o.lat === 'number' && typeof o.lng === 'number') return L.latLng(o.lat, o.lng);
+  } catch {}
+  return null;
+}
+function saveLatLng(ll) {
+  try { localStorage.setItem(LOC_KEY, JSON.stringify({ lat: ll.lat, lng: ll.lng })); } catch {}
+}
+let userLatLng = loadStoredLatLng() || L.latLng(GOE);
+
+const userMarker = L.marker(userLatLng, { draggable: true, title: 'you (drag me)' })
+  .addTo(map).bindPopup('Your reference position');
+const reachCircle = L.circle(userLatLng, {
+  radius: 20000, color: '#3a7', fillColor: '#3a7', fillOpacity: 0.05, weight: 1, dashArray: '4,4'
+}).addTo(map);
+
+function setUserLatLng(ll, { center = false, fromMarker = false } = {}) {
+  userLatLng = ll;
+  if (!fromMarker) userMarker.setLatLng(ll);
+  reachCircle.setLatLng(ll);
+  saveLatLng(ll);
+  if (loc) {
+    loc.lat.value = ll.lat.toFixed(5);
+    loc.lon.value = ll.lng.toFixed(5);
+  }
+  if (center) map.setView(ll, map.getZoom());
+  scheduleRender();
+}
+userMarker.on('drag', e => setUserLatLng(e.target.getLatLng(), { fromMarker: true }));
+
+// ---- controls panel ----
+const ControlsPanel = L.Control.extend({ options: { position: 'topleft' } });
+ControlsPanel.prototype.onAdd = function () {
+  const div = L.DomUtil.create('div', 'panel');
+  div.innerHTML = `
+    <h3>Live transit predictor</h3>
+    <label>Body</label>
+    <div class="row">
+      <label><input type="radio" name="body" value="sun" checked> sun</label>
+      <label><input type="radio" name="body" value="moon"> moon</label>
+    </div>
+    <label>Reach radius <span id="ctl-radius-label">20</span> km</label>
+    <input type="range" id="ctl-radius" min="5" max="80" step="1" value="20">
+    <label>Prediction window <span id="ctl-window-label">10</span> min</label>
+    <input type="range" id="ctl-window" min="2" max="15" step="1" value="10">
+    <label>Observer elev. <span id="ctl-elev-label">200</span> m</label>
+    <input type="range" id="ctl-elev" min="0" max="1200" step="10" value="200">
+
+    <h4>My location</h4>
+    <div class="row">
+      <button id="loc-gps" title="Use browser geolocation">📍 GPS</button>
+      <button id="loc-goe" title="Reset to Göttingen">⌂ Göttingen</button>
+    </div>
+    <div class="row" style="margin-top:4px">
+      <input type="number" id="loc-lat" step="0.0001" placeholder="lat">
+      <input type="number" id="loc-lon" step="0.0001" placeholder="lon">
+      <button id="loc-set">set</button>
+    </div>
+
+    <div class="row" style="margin-top:6px">
+      <button id="ctl-pause">⏸ pause</button>
+      <a href="index.html" style="margin-left:auto; text-decoration:none">← static planner</a>
+    </div>
+    <div class="status" id="ctl-status">starting…</div>
+  `;
+  L.DomEvent.disableClickPropagation(div);
+  L.DomEvent.disableScrollPropagation(div);
+  return div;
+};
+new ControlsPanel().addTo(map);
+
+const $ = id => document.getElementById(id);
+const ctl = {
+  radius: $('ctl-radius'), radiusLabel: $('ctl-radius-label'),
+  window: $('ctl-window'), windowLabel: $('ctl-window-label'),
+  elev: $('ctl-elev'), elevLabel: $('ctl-elev-label'),
+  pause: $('ctl-pause'),
+  status: $('ctl-status'),
+  list: $('ac-list'),
+};
+const loc = {
+  gps: $('loc-gps'), goe: $('loc-goe'),
+  lat: $('loc-lat'), lon: $('loc-lon'), set: $('loc-set'),
+};
+loc.lat.value = userLatLng.lat.toFixed(5);
+loc.lon.value = userLatLng.lng.toFixed(5);
+
+loc.gps.addEventListener('click', () => {
+  if (!navigator.geolocation) { ctl.status.textContent = 'geolocation unavailable'; return; }
+  loc.gps.textContent = '… GPS';
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      loc.gps.textContent = '📍 GPS';
+      setUserLatLng(L.latLng(pos.coords.latitude, pos.coords.longitude), { center: true });
+    },
+    err => {
+      loc.gps.textContent = '📍 GPS';
+      ctl.status.textContent = `GPS denied: ${err.message}`;
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+  );
+});
+loc.goe.addEventListener('click', () => setUserLatLng(L.latLng(GOE), { center: true }));
+loc.set.addEventListener('click', () => {
+  const lat = parseFloat(loc.lat.value), lon = parseFloat(loc.lon.value);
+  if (Number.isFinite(lat) && Number.isFinite(lon)) {
+    setUserLatLng(L.latLng(lat, lon), { center: true });
+  }
+});
+
+let paused = false;
+let lastPoll = { now_ms: 0, ac: [] };
+const acState = new Map();   // hex -> aircraft state (see below)
+
+function getBody() { return document.querySelector('input[name=body]:checked').value; }
+function reachM() { return parseInt(ctl.radius.value, 10) * 1000; }
+function windowSec() { return parseInt(ctl.window.value, 10) * 60; }
+function fallbackZ() { return parseInt(ctl.elev.value, 10); }
+
+ctl.radius.addEventListener('input', () => {
+  ctl.radiusLabel.textContent = ctl.radius.value;
+  reachCircle.setRadius(reachM());
+  scheduleRender();
+});
+ctl.window.addEventListener('input', () => {
+  ctl.windowLabel.textContent = ctl.window.value;
+  scheduleRender();
+});
+ctl.elev.addEventListener('input', () => {
+  ctl.elevLabel.textContent = ctl.elev.value;
+  scheduleRender();
+});
+document.querySelectorAll('input[name=body]').forEach(r => r.addEventListener('change', scheduleRender));
+ctl.pause.addEventListener('click', () => {
+  paused = !paused;
+  ctl.pause.textContent = paused ? '▶ resume' : '⏸ pause';
+});
+
+// ---- rendering ----
+const planeGroup = L.layerGroup().addTo(map);    // raw plane markers, always shown
+const ribbonGroup = L.layerGroup().addTo(map);   // ribbons + bands + labels + now-target
+
+function planeIcon(color, track) {
+  const SIZE = 28;
+  const html = `<div style="transform: rotate(${track}deg); width:${SIZE}px; height:${SIZE}px;">
+      <svg viewBox="-10 -10 20 20" width="${SIZE}" height="${SIZE}">
+        <polygon points="0,-9 7,8 0,4 -7,8" fill="${color}" stroke="#fff" stroke-width="1.8"/>
+      </svg>
+    </div>`;
+  return L.divIcon({ className: 'plane-marker', html, iconSize: [SIZE, SIZE], iconAnchor: [SIZE/2, SIZE/2] });
+}
+
+function planeMarkers() {
+  const seen = new Set();
+  for (const s of acState.values()) {
+    if (!s.a || s.a.lat == null) continue;
+    seen.add(s.hex);
+    const pos = [s.a.lat, s.a.lon];
+    const fl = s.a.alt_baro != null ? Math.round(s.a.alt_baro / 100) : '?';
+    const trk = Math.round(s.a.track ?? 0);
+    const gs = Math.round(s.a.gs ?? 0);
+    const tooltip = `<b>${s.callsign}</b> ${s.a.t || ''}<br>FL${fl} · ${gs} kt · trk ${trk}°<br>${s.a.lat.toFixed(3)}, ${s.a.lon.toFixed(3)}`;
+    if (!s.planeMarker) {
+      s.planeMarker = L.marker(pos, { icon: planeIcon(s.color, s.a.track ?? 0) })
+        .bindTooltip(tooltip, { direction: 'top', offset: [0, -14] })
+        .addTo(planeGroup);
+    } else {
+      s.planeMarker.setLatLng(pos);
+      s.planeMarker.setIcon(planeIcon(s.color, s.a.track ?? 0));
+      s.planeMarker.setTooltipContent(tooltip);
+    }
+  }
+  for (const s of acState.values()) {
+    if (!seen.has(s.hex) && s.planeMarker) {
+      planeGroup.removeLayer(s.planeMarker);
+      s.planeMarker = null;
+    }
+  }
+}
+
+// ---- geometry helpers (for confidence band) ----
+function unitPerp(latlngA, latlngB) {
+  // Local east-north tangent vector perpendicular to A→B, returned as
+  // {dLat, dLng} multiplier such that 1.0 ≈ 1 m at this latitude.
+  const cosLat = Math.cos((latlngA[0] + latlngB[0]) * 0.5 * Math.PI / 180);
+  const eA = latlngA[1] * cosLat, nA = latlngA[0];
+  const eB = latlngB[1] * cosLat, nB = latlngB[0];
+  let dx = eB - eA, dy = nB - nA;
+  const norm = Math.hypot(dx, dy);
+  if (norm < 1e-9) return { dLat: 0, dLng: 0 };
+  dx /= norm; dy /= norm;
+  // perpendicular (rotate 90°): (-dy, dx) in (E, N)
+  const pE = -dy, pN = dx;
+  // 1m of E or N → degrees
+  return { dLat: pN / 111320, dLng: pE / (111320 * cosLat) };
+}
+
+function isFinitePt(p) { return Number.isFinite(p[0]) && Number.isFinite(p[1]); }
+
+function bandPolygon(ribbon, steps) {
+  if (ribbon.length < 2) return [];
+  const upper = [], lower = [];
+  for (let i = 0; i < ribbon.length; i++) {
+    const a = i === 0 ? ribbon[0] : ribbon[i - 1];
+    const b = i === ribbon.length - 1 ? ribbon[i] : ribbon[i + 1];
+    const p = unitPerp(a, b);
+    const s = steps[i].sigma_m;
+    const up = [ribbon[i][0] + p.dLat * s, ribbon[i][1] + p.dLng * s];
+    const lo = [ribbon[i][0] - p.dLat * s, ribbon[i][1] - p.dLng * s];
+    if (!isFinitePt(up) || !isFinitePt(lo)) continue;
+    upper.push(up);
+    lower.push(lo);
+  }
+  if (upper.length < 2) return [];
+  return upper.concat(lower.reverse());
+}
+
+// ---- per-aircraft rendering ----
+// state per hex: {hex, a, callsign, color, t0_ms, lastSeen_ms, planeMarker,
+//                 target: {ribbon, track, steps, band, reachable, dMin},
+//                 displayed: {ribbon, band},     // for smooth lerp
+//                 layers: { ribbon, band, labels:[], now } }
+
+function buildTarget(s, body, wSec, zObs, userPt) {
+  const rib = ribbon(s.a, s.t0_ms, body, wSec, 30, zObs);
+  const band = bandPolygon(rib.ribbon, rib.steps);
+  const dMin = rib.ribbon.length ? minDist(userPt, rib.ribbon) : Infinity;
+  return { ribbon: rib.ribbon, track: rib.track, steps: rib.steps, band, dMin };
+}
+
+function clearLayers(s) {
+  if (!s.layers) return;
+  if (s.layers.ribbon) ribbonGroup.removeLayer(s.layers.ribbon);
+  if (s.layers.band) ribbonGroup.removeLayer(s.layers.band);
+  if (s.layers.now) ribbonGroup.removeLayer(s.layers.now);
+  if (s.layers.labels) for (const m of s.layers.labels) ribbonGroup.removeLayer(m);
+  s.layers = {};
+}
+
+function ribbonIsFinite(r) {
+  for (const p of r) if (!isFinitePt(p)) return false;
+  return true;
+}
+
+function ensureLayers(s) {
+  if (!s.layers) s.layers = {};
+  if (!s.layers.ribbon) {
+    if (s.displayed.band.length >= 4) {
+      s.layers.band = L.polygon(s.displayed.band, {
+        color: s.color, fillColor: s.color, fillOpacity: 0.12, weight: 0, interactive: false,
+      }).addTo(ribbonGroup);
+    }
+    s.layers.ribbon = L.polyline(s.displayed.ribbon, {
+      color: s.color, weight: 3, opacity: 0.75,
+    }).addTo(ribbonGroup);
+    s.layers.now = L.circleMarker(s.displayed.ribbon[0] || [0,0], {
+      color: '#fff', fillColor: s.color, fillOpacity: 1, weight: 2, radius: 7,
+    }).addTo(ribbonGroup);
+    s.layers.now.bindTooltip('', { permanent: true, direction: 'right', offset: [10, 0] });
+    s.layers.labels = [];
+  }
+  // Time-label markers, one per 30s step
+  const labelSteps = s.target.steps.filter(st => st.dt_s > 0 && st.dt_s % 30 === 0);
+  // Ensure marker count matches labelSteps; create/destroy as needed
+  while (s.layers.labels.length < labelSteps.length) {
+    const idx = s.layers.labels.length;
+    const m = L.marker([0,0], {
+      icon: L.divIcon({
+        className: 'time-label',
+        html: '<span></span>',
+        iconSize: null,
+        iconAnchor: [0, -2],
+      }),
+      interactive: false,
+    }).addTo(ribbonGroup);
+    s.layers.labels.push(m);
+  }
+  while (s.layers.labels.length > labelSteps.length) {
+    const m = s.layers.labels.pop();
+    ribbonGroup.removeLayer(m);
+  }
+  // Update label text + colour border
+  labelSteps.forEach((st, i) => {
+    const mm = String(Math.floor(st.dt_s / 60)).padStart(2, '0');
+    const ss = String(st.dt_s % 60).padStart(2, '0');
+    const el = s.layers.labels[i].getElement();
+    if (el) {
+      el.style.borderLeft = `3px solid ${s.color}`;
+      el.firstChild.textContent = `${mm}:${ss}`;
+    } else {
+      // First-render: setIcon to inject HTML
+      s.layers.labels[i].setIcon(L.divIcon({
+        className: 'time-label',
+        html: `<span style="border-left:3px solid ${s.color}; padding-left:3px">${mm}:${ss}</span>`,
+        iconSize: null,
+        iconAnchor: [0, -2],
+      }));
+    }
+  });
+}
+
+let renderScheduled = false;
+function scheduleRender() {
+  if (renderScheduled) return;
+  renderScheduled = true;
+  requestAnimationFrame(() => { renderScheduled = false; render(); });
+}
+
+function render() {
+  const body = getBody();
+  const R = reachM();
+  const wSec = windowSec();
+  const fbZ = fallbackZ();
+  const userPt = [userLatLng.lat, userLatLng.lng];
+
+  planeMarkers();
+
+  let nReachable = 0;
+  const candidates = [];
+
+  for (const s of acState.values()) {
+    if (!s.a || !passes(s.a)) {
+      clearLayers(s);
+      s.target = null; s.displayed = null;
+      continue;
+    }
+    const target = buildTarget(s, body, wSec, fbZ, userPt);
+    s.target = target;
+
+    const reachable = target.dMin <= R
+      && target.ribbon.length >= 2
+      && ribbonIsFinite(target.ribbon)
+      && ribbonIsFinite(target.band);
+    if (!reachable) {
+      clearLayers(s);
+      s.displayed = null;
+      continue;
+    }
+    nReachable++;
+    candidates.push(s);
+
+    // Initialise displayed on first appearance.
+    if (!s.displayed) {
+      s.displayed = {
+        ribbon: target.ribbon.map(p => p.slice()),
+        band: target.band.map(p => p.slice()),
+      };
+    } else if (s.displayed.ribbon.length !== target.ribbon.length) {
+      // Snap to new shape if length changed (window changed, horizon clipped, …)
+      s.displayed.ribbon = target.ribbon.map(p => p.slice());
+      s.displayed.band = target.band.map(p => p.slice());
+    }
+    ensureLayers(s);
+  }
+
+  // Sidebar list
+  candidates.sort((x, y) => x.target.dMin - y.target.dMin);
+  if (!candidates.length) {
+    ctl.list.innerHTML = '<i style="color:#888">no reachable transits in window</i>';
+  } else {
+    ctl.list.innerHTML = candidates.map(s => {
+      const fl = Math.round((s.a.alt_baro || 0) / 100);
+      const type = s.a.t || '';
+      let bestStep = null, bestD = Infinity;
+      for (const step of s.target.steps) {
+        const d = haversine(userPt, step.obs);
+        if (d < bestD) { bestD = d; bestStep = step; }
+      }
+      const dt = bestStep ? bestStep.dt_s : 0;
+      const m = Math.floor(dt / 60), sec = Math.round(dt % 60);
+      return `<div class="ac-row" data-hex="${s.hex}">
+        <span class="swatch" style="background:${s.color}"></span>
+        <span class="cs">${s.callsign}</span>
+        <span class="eta">T-${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}</span>
+        <span class="meta">FL${fl} ${type}<br>${(bestD/1000).toFixed(1)} km away</span>
+      </div>`;
+    }).join('');
+    ctl.list.querySelectorAll('.ac-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const s = acState.get(row.dataset.hex);
+        if (s && s.displayed) map.fitBounds(L.latLngBounds(s.displayed.ribbon).pad(0.5));
+      });
+    });
+  }
+
+  ctl.status.innerHTML = `
+    in bbox ${acState.size} · ribbons reachable ${nReachable}<br>
+    last poll ${((Date.now() - lastPoll.now_ms) / 1000).toFixed(1)} s ago
+  `;
+}
+
+// ---- animation loop: smooth ribbon + label motion ----
+let lastFrame = performance.now();
+function tick() {
+  const now = performance.now();
+  const dtFrame = Math.min((now - lastFrame) / 1000, 0.1);
+  lastFrame = now;
+  const tau = 0.6;
+  const alpha = 1 - Math.exp(-dtFrame / tau);
+
+  const wallNow = Date.now();
+  for (const s of acState.values()) {
+    if (!s.target || !s.displayed || !s.layers || !s.layers.ribbon) continue;
+
+    // Lerp ribbon vertices.
+    const rT = s.target.ribbon, rD = s.displayed.ribbon;
+    if (rT.length === rD.length) {
+      for (let i = 0; i < rT.length; i++) {
+        rD[i][0] += (rT[i][0] - rD[i][0]) * alpha;
+        rD[i][1] += (rT[i][1] - rD[i][1]) * alpha;
+      }
+    }
+    // Lerp band vertices.
+    const bT = s.target.band, bD = s.displayed.band;
+    if (bT.length === bD.length) {
+      for (let i = 0; i < bT.length; i++) {
+        bD[i][0] += (bT[i][0] - bD[i][0]) * alpha;
+        bD[i][1] += (bT[i][1] - bD[i][1]) * alpha;
+      }
+    }
+
+    s.layers.ribbon.setLatLngs(rD);
+    if (s.layers.band) s.layers.band.setLatLngs(bD);
+
+    // Time-label positions follow displayed ribbon (interpolated).
+    const labelSteps = s.target.steps.filter(st => st.dt_s > 0 && st.dt_s % 30 === 0);
+    // Indices of those steps in steps[]
+    const stepIdx = [];
+    for (let i = 0; i < s.target.steps.length; i++) {
+      const st = s.target.steps[i];
+      if (st.dt_s > 0 && st.dt_s % 30 === 0) stepIdx.push(i);
+    }
+    for (let k = 0; k < s.layers.labels.length && k < stepIdx.length; k++) {
+      const i = stepIdx[k];
+      if (i < rD.length) s.layers.labels[k].setLatLng(rD[i]);
+    }
+
+    // Now-target: where to stand right now.
+    const tgt = nowTarget(s.target.steps, wallNow, s.t0_ms);
+    if (tgt) {
+      // Interpolate now-target position too (between successive target.steps)
+      const idx = Math.max(0, Math.min(rD.length - 1, Math.floor(tgt.dt_s / 30)));
+      const next = Math.min(rD.length - 1, idx + 1);
+      const f = (tgt.dt_s - s.target.steps[idx].dt_s) / Math.max(1, (s.target.steps[next].dt_s - s.target.steps[idx].dt_s));
+      const lat = rD[idx][0] + (rD[next][0] - rD[idx][0]) * f;
+      const lng = rD[idx][1] + (rD[next][1] - rD[idx][1]) * f;
+      s.layers.now.setLatLng([lat, lng]);
+      const dt = Math.max(0, tgt.dt_s);
+      const m = Math.floor(dt / 60), sec = Math.round(dt % 60);
+      const fl = Math.round((s.a.alt_baro || 0) / 100);
+      s.layers.now.setTooltipContent(`${s.callsign} · T-${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')} · FL${fl}`);
+    }
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// ---- ADS-B poll loop ----
+async function pollOnce() {
+  if (paused) return;
+  try {
+    const data = await pollAdsb(GOE[0], GOE[1], 60);
+    lastPoll = data;
+    for (const a of data.ac) {
+      if (a.lat == null || a.lon == null) continue;
+      const callsign = (a.flight || a.r || a.hex).trim();
+      const prev = acState.get(a.hex);
+      const state = prev || { hex: a.hex, color: hexColor(a.hex), layers: {} };
+      state.a = a;
+      state.callsign = callsign;
+      state.t0_ms = data.now_ms;
+      state.lastSeen_ms = Date.now();
+      acState.set(a.hex, state);
+    }
+    const cutoff = Date.now() - 13000;
+    for (const [hex, s] of acState) {
+      if (s.lastSeen_ms < cutoff) {
+        clearLayers(s);
+        if (s.planeMarker) { planeGroup.removeLayer(s.planeMarker); s.planeMarker = null; }
+        acState.delete(hex);
+      }
+    }
+    scheduleRender();
+  } catch (err) {
+    ctl.status.textContent = `poll error: ${err.message}`;
+  }
+}
+
+pollOnce();
+setInterval(pollOnce, 6000);
+
+// ---- mobile drawer toggles ----
+(function () {
+  const isMobile = () => window.matchMedia('(max-width: 700px)').matches;
+  const panelEl = document.querySelector('.leaflet-control-container .panel') || document.querySelector('.panel');
+  const sideEl  = document.getElementById('sidebar');
+  const tPanel  = document.getElementById('toggle-panel');
+  const tSide   = document.getElementById('toggle-side');
+  tPanel.addEventListener('click', () => {
+    if (!panelEl) return;
+    panelEl.classList.toggle('open');
+    // Closing one closes the other to keep map visible.
+    if (panelEl.classList.contains('open')) sideEl.classList.remove('open');
+  });
+  tSide.addEventListener('click', () => {
+    sideEl.classList.toggle('open');
+    if (sideEl.classList.contains('open') && panelEl) panelEl.classList.remove('open');
+  });
+  // Tap on the map closes any open drawer (mobile only).
+  map.on('click', () => {
+    if (!isMobile()) return;
+    if (panelEl) panelEl.classList.remove('open');
+    sideEl.classList.remove('open');
+  });
+})();
+
+// ---- legend ----
+const legend = L.control({ position: 'bottomright' });
+legend.onAdd = () => {
+  const div = L.DomUtil.create('div', 'legend');
+  div.innerHTML = `
+    <b>Live mode</b>
+    coloured polyline = transit ribbon<br>
+    shaded band = confidence (track-rate, age, alt)<br>
+    pills = T- minutes along ribbon<br>
+    dot = now-target observer<br>
+    green circle = reach radius
+  `;
+  return div;
+};
+legend.addTo(map);
+</script>
+</body>
+</html>
