@@ -106,7 +106,7 @@
 <script>
 const GOE = [51.5413, 9.9158];
 const LOC_KEY = 'goetransit-user-latlng';
-const { pollAdsb, passes, predict, ribbon, nowTarget, hexColor, minDist } = LiveADSB;
+const { pollAdsb, passes, predict, ribbon, hexColor, minDist } = LiveADSB;
 const { haversine } = TransitMath;
 
 const map = L.map('map', { center: GOE, zoom: 10 });
@@ -510,7 +510,13 @@ function render() {
   `;
 }
 
-// ---- animation loop: smooth ribbon + label motion ----
+// ---- animation loop: dead-reckon planes + smooth ribbon motion ----
+// Between ADS-B polls we extrapolate the aircraft forward at its known
+// gs/track/baro_rate. The ribbon is shifted by the same per-frame offset so
+// it slides with the plane, and the now-target stays at the ribbon's head
+// (the dt=0 step always represents "right now"). When the next poll arrives
+// the new target ≈ the dead-reckoned ribbon, so the lerp absorbs any
+// residual diff smoothly instead of snapping.
 let lastFrame = performance.now();
 function tick() {
   const now = performance.now();
@@ -518,58 +524,65 @@ function tick() {
   lastFrame = now;
   const tau = 0.6;
   const alpha = 1 - Math.exp(-dtFrame / tau);
-
   const wallNow = Date.now();
+
   for (const s of acState.values()) {
+    if (!s.a || !Number.isFinite(s.a.lat) || !Number.isFinite(s.a.lon)) continue;
+
+    const dt_since_poll = Math.max(0, (wallNow - s.t0_ms) / 1000);
+    const dr = predict(s.a, dt_since_poll);
+    const drLat = dr.lat - s.a.lat;
+    const drLon = dr.lon - s.a.lon;
+
+    // Move the plane marker every frame.
+    if (s.planeMarker && Number.isFinite(dr.lat) && Number.isFinite(dr.lon)) {
+      s.planeMarker.setLatLng([dr.lat, dr.lon]);
+    }
+
     if (!s.target || !s.displayed || !s.layers || !s.layers.ribbon) continue;
 
-    // Lerp ribbon vertices.
+    // Effective target = stored target shifted by the plane's dead-reckoned
+    // movement since the poll. Lerp the displayed ribbon toward it.
     const rT = s.target.ribbon, rD = s.displayed.ribbon;
     if (rT.length === rD.length) {
       for (let i = 0; i < rT.length; i++) {
-        rD[i][0] += (rT[i][0] - rD[i][0]) * alpha;
-        rD[i][1] += (rT[i][1] - rD[i][1]) * alpha;
+        const tLat = rT[i][0] + drLat;
+        const tLng = rT[i][1] + drLon;
+        rD[i][0] += (tLat - rD[i][0]) * alpha;
+        rD[i][1] += (tLng - rD[i][1]) * alpha;
       }
     }
-    // Lerp band vertices.
     const bT = s.target.band, bD = s.displayed.band;
     if (bT.length === bD.length) {
       for (let i = 0; i < bT.length; i++) {
-        bD[i][0] += (bT[i][0] - bD[i][0]) * alpha;
-        bD[i][1] += (bT[i][1] - bD[i][1]) * alpha;
+        const tLat = bT[i][0] + drLat;
+        const tLng = bT[i][1] + drLon;
+        bD[i][0] += (tLat - bD[i][0]) * alpha;
+        bD[i][1] += (tLng - bD[i][1]) * alpha;
       }
     }
 
     s.layers.ribbon.setLatLngs(rD);
     if (s.layers.band) s.layers.band.setLatLngs(bD);
 
-    // Time-label positions follow displayed ribbon (interpolated).
-    const labelSteps = s.target.steps.filter(st => st.dt_s > 0 && st.dt_s % 30 === 0);
-    // Indices of those steps in steps[]
+    // Time-label positions follow the displayed (dead-reckoned) ribbon.
     const stepIdx = [];
     for (let i = 0; i < s.target.steps.length; i++) {
       const st = s.target.steps[i];
       if (st.dt_s > 0 && st.dt_s % 30 === 0) stepIdx.push(i);
     }
-    for (let k = 0; k < s.layers.labels.length && k < stepIdx.length; k++) {
-      const i = stepIdx[k];
-      if (i < rD.length) s.layers.labels[k].setLatLng(rD[i]);
+    if (s.layers.labels) {
+      for (let k = 0; k < s.layers.labels.length && k < stepIdx.length; k++) {
+        const i = stepIdx[k];
+        if (i < rD.length) s.layers.labels[k].setLatLng(rD[i]);
+      }
     }
 
-    // Now-target: where to stand right now.
-    const tgt = nowTarget(s.target.steps, wallNow, s.t0_ms);
-    if (tgt) {
-      // Interpolate now-target position too (between successive target.steps)
-      const idx = Math.max(0, Math.min(rD.length - 1, Math.floor(tgt.dt_s / 30)));
-      const next = Math.min(rD.length - 1, idx + 1);
-      const f = (tgt.dt_s - s.target.steps[idx].dt_s) / Math.max(1, (s.target.steps[next].dt_s - s.target.steps[idx].dt_s));
-      const lat = rD[idx][0] + (rD[next][0] - rD[idx][0]) * f;
-      const lng = rD[idx][1] + (rD[next][1] - rD[idx][1]) * f;
-      s.layers.now.setLatLng([lat, lng]);
-      const dt = Math.max(0, tgt.dt_s);
-      const m = Math.floor(dt / 60), sec = Math.round(dt % 60);
+    // Now-target lives at the ribbon's dt=0 vertex (which is "right now").
+    if (s.layers.now && rD.length > 0) {
+      s.layers.now.setLatLng(rD[0]);
       const fl = Math.round((s.a.alt_baro || 0) / 100);
-      s.layers.now.setTooltipContent(`${s.callsign} · T-${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')} · FL${fl}`);
+      s.layers.now.setTooltipContent(`${s.callsign} · transit NOW · FL${fl}`);
     }
   }
   requestAnimationFrame(tick);
