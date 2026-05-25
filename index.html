@@ -247,6 +247,79 @@ async function loadJSON(path, fallback) {
     return [[a[1], a[0]], [b[1], b[0]]];
   }
 
+  // Angular radius of the body in radians.
+  // Sun: angular diameter 31.97' (mean). Moon: 31.0' (mean; varies 29.4'–33.5').
+  function bodyAngularRadius(body) {
+    return body === 'moon' ? (15.5/60)*Math.PI/180 : (16.0/60)*Math.PI/180;
+  }
+
+  // For a chosen observer position + FL + body direction, find the point on
+  // the LUXUX→WERRA airway that comes closest to the body center on the
+  // observer's sky, and estimate the transit chord-crossing duration if any
+  // plane on the airway clips the disc.
+  function airwayMissAndDuration(obsLat, obsLon, hPlane_m, zObs_m, body_A, body_e, body) {
+    const cosLat = Math.cos(obsLat * Math.PI / 180);
+    // Direction vector LUXUX→WERRA in local-ENU metres (used for plane velocity).
+    const dxAW = (W_ll[0] - L_ll[0]) * cosLat * 111320;
+    const dyAW = (W_ll[1] - L_ll[1]) * 111320;
+    const lenAW = Math.hypot(dxAW, dyAW);
+
+    function angAt(s) {
+      const lonA = (1 - s) * L_ll[0] + s * W_ll[0];
+      const latA = (1 - s) * L_ll[1] + s * W_ll[1];
+      const dE = (lonA - obsLon) * cosLat * 111320;
+      const dN = (latA - obsLat) * 111320;
+      const dU = hPlane_m - zObs_m;
+      const horiz = Math.hypot(dE, dN);
+      const slant = Math.hypot(dE, dN, dU);
+      const A = Math.atan2(dE, dN);                 // north-clockwise
+      const elv = Math.atan2(dU, horiz);
+      return { A, e: elv, slant };
+    }
+
+    // Sample the airway and find the s that minimises angular distance to the body.
+    const N = 400;
+    let bestS = 0, bestD = Math.PI, bestSlant = 0;
+    for (let i = 0; i <= N; i++) {
+      const s = i / N;
+      const p = angAt(s);
+      const cosD = Math.sin(p.e) * Math.sin(body_e)
+                 + Math.cos(p.e) * Math.cos(body_e) * Math.cos(p.A - body_A);
+      const d = Math.acos(Math.max(-1, Math.min(1, cosD)));
+      if (d < bestD) { bestD = d; bestS = s; bestSlant = p.slant; }
+    }
+
+    // Numerically estimate the plane's sky-velocity (rad/s) at the closest
+    // approach by stepping ds either side and assuming a typical TAS.
+    const TAS_ms = 250;
+    const ds = 0.005;
+    const sA = Math.max(0, bestS - ds), sB = Math.min(1, bestS + ds);
+    const pa = angAt(sA), pb = angAt(sB);
+    const cosDS = Math.sin(pa.e)*Math.sin(pb.e)
+                + Math.cos(pa.e)*Math.cos(pb.e)*Math.cos(pa.A - pb.A);
+    const angStep = Math.acos(Math.max(-1, Math.min(1, cosDS)));
+    const spaceStep_m = Math.abs(sB - sA) * lenAW;
+    const dt_traverse = spaceStep_m / TAS_ms;
+    const omega_rad_s = dt_traverse > 0 ? angStep / dt_traverse : 0;
+
+    const R = bodyAngularRadius(body);
+    let duration_s = null;
+    if (bestD < R && omega_rad_s > 0) {
+      const halfChord = Math.sqrt(R * R - bestD * bestD);
+      duration_s = 2 * halfChord / omega_rad_s;
+    }
+
+    return {
+      miss_rad: bestD,
+      miss_arcmin: bestD * 180 / Math.PI * 60,
+      disc_ratio: bestD / R,           // > 1.0 ⇒ misses the disc entirely
+      slant_m: bestSlant,
+      s_min: bestS,
+      omega_rad_s,
+      duration_s,
+    };
+  }
+
   function redraw() {
     const t = currentTime();
     const mins = parseInt(els.time.value, 10);
@@ -318,6 +391,29 @@ async function loadJSON(path, fallback) {
         <div class="stat-row"><span>transit window</span><span>${tsec} s</span></div>
         <div class="stat-row"><span>position tol.</span><span>±${tolM} m</span></div>
       `;
+
+      // From the actual observer location (if picked): how far does the
+      // LUXUX→WERRA airway come from the body centre at this instant?
+      if (observerMarker) {
+        const obs = observerMarker.getLatLng();
+        const r = airwayMissAndDuration(obs.lat, obs.lng, hSel, zObs, A, e, body);
+        const bodyR_arcmin = bodyAngularRadius(body) * 180/Math.PI * 60;
+        const inDisc = r.disc_ratio < 1;
+        const missText = `${r.miss_arcmin.toFixed(1)}' (${r.disc_ratio.toFixed(2)} R)`
+          + (inDisc ? ' <span class="badge">on disc</span>' : '');
+        const durText = r.duration_s != null
+          ? `${r.duration_s.toFixed(2)} s`
+          : `—  <span style="color:#a00">misses by ${(r.miss_arcmin - bodyR_arcmin).toFixed(1)}'</span>`;
+        statsHTML += `
+          <div class="stat-row" style="margin-top:4px"><span style="font-weight:600">from your spot</span><span></span></div>
+          <div class="stat-row"><span>miss from centre</span><span>${missText}</span></div>
+          <div class="stat-row"><span>transit duration</span><span>${durText}</span></div>
+        `;
+      } else {
+        statsHTML += `
+          <div class="stat-row" style="color:#888"><span>⌖ pick your spot for miss-distance / duration</span></div>
+        `;
+      }
     }
     els.stats.innerHTML = statsHTML;
   }
@@ -355,6 +451,7 @@ async function loadJSON(path, fallback) {
     if (observerMarker) { map.removeLayer(observerMarker); observerMarker = null; }
     els.elevSrc.textContent = '';
     els.elevSrc.dataset.source = '';
+    redraw();
   });
   map.on('click', (ev) => {
     if (!pickMode) return;

@@ -32,14 +32,33 @@
     }
     .sidebar h3 { margin: 0 0 6px; font-size: 14px; }
     .ac-row {
-      padding: 8px 6px; border-bottom: 1px solid #eee; cursor: pointer;
-      font-variant-numeric: tabular-nums; display: flex; gap: 6px; align-items: center;
+      padding: 5px 6px; border-bottom: 1px solid #eee; cursor: pointer;
+      font: 11px/1.25 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+      display: flex; gap: 5px; align-items: center;
     }
     .ac-row:hover { background: #f3f6ff; }
-    .ac-row .cs { font-weight: 600; min-width: 60px; }
-    .ac-row .eta { color: #c40; min-width: 50px; }
-    .ac-row .meta { color: #888; flex: 1; text-align: right; font-size: 11px; }
-    .ac-row .swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .ac-row .cs { font-weight: 600; min-width: 52px; }
+    .ac-row .eta { color: #c40; min-width: 44px; }
+    .ac-row .meta { flex: 1; text-align: right; color: #666; }
+    .ac-row .meta .ok { color: #0a4; font-weight: 600; }
+    .ac-row .meta .miss { color: #a00; }
+    .ac-row .swatch { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+    /* Best-match row gets extra detail lines and a left-bar highlight. */
+    .ac-row.best {
+      display: block; padding: 7px 8px 8px; border-left: 3px solid #fa0;
+      background: #fff8e0; font-size: 12px;
+    }
+    .ac-row.best .head { display: flex; gap: 6px; align-items: center; }
+    .ac-row.best .head .cs { font-size: 13px; }
+    .ac-row.best .head .eta { margin-left: auto; }
+    .ac-row.best .stats {
+      margin-top: 4px; margin-left: 15px; line-height: 1.4;
+      color: #444; font-size: 11px;
+    }
+    .ac-row.best .stats .lead { font-size: 13px; font-weight: 600; }
+    .ac-row.best .stats .lead.ok { color: #0a4; }
+    .ac-row.best .stats .lead.miss { color: #a00; }
+    .ac-row.best .stats .sub { color: #777; }
     .legend {
       background: #fffe; padding: 6px 10px; font: 12px/1.3 system-ui, sans-serif;
       border-radius: 4px; box-shadow: 0 1px 4px #0003;
@@ -53,6 +72,22 @@
       box-shadow: 0 1px 2px #0002;
     }
     .plane-marker { background: transparent !important; border: none !important; }
+
+    /* Watch-mode banner: persistent prediction of the next likely transit. */
+    .watch-banner {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+      z-index: 1100; padding: 10px 16px; border-radius: 8px;
+      background: #fffe; box-shadow: 0 2px 8px #0005;
+      font: 13px/1.3 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+      min-width: 220px; text-align: center; pointer-events: none;
+      display: none;
+    }
+    .watch-banner.armed { display: block; border-left: 4px solid #fa0; }
+    .watch-banner .big { font-size: 18px; font-weight: 600; }
+    .watch-banner .ok { color: #0a4; }
+    .watch-banner .miss { color: #a00; }
+    .watch-banner .sub { font-size: 11px; color: #666; margin-top: 2px; }
+
 
     /* Mobile drawer toggles — visible only on narrow screens. */
     .drawer-toggle {
@@ -94,6 +129,10 @@
 <div id="map"></div>
 <button id="toggle-panel" class="drawer-toggle" aria-label="toggle controls">⚙</button>
 <button id="toggle-side"  class="drawer-toggle" aria-label="toggle list">≡</button>
+<div id="watch-banner" class="watch-banner">
+  <div id="watch-banner-text">watching for transits…</div>
+  <div class="sub" id="watch-banner-sub"></div>
+</div>
 <div id="sidebar" class="sidebar">
   <h3>Upcoming transits</h3>
   <div id="ac-list" style="font-size:11px;color:#888">(waiting for ADS-B…)</div>
@@ -178,6 +217,15 @@ ControlsPanel.prototype.onAdd = function () {
       <button id="loc-set">set</button>
     </div>
 
+    <h4>Watch mode</h4>
+    <div class="row">
+      <button id="watch-toggle">🔕 watch off</button>
+    </div>
+    <label>Alert if miss ≤ <span id="watch-miss-label">0.30</span>°</label>
+    <input type="range" id="watch-miss" min="0.02" max="2.0" step="0.01" value="0.30">
+    <label>Lead time <span id="watch-lead-label">30</span> s</label>
+    <input type="range" id="watch-lead" min="5" max="180" step="5" value="30">
+
     <div class="row" style="margin-top:6px">
       <button id="ctl-pause">⏸ pause</button>
       <a href="index.html" style="margin-left:auto; text-decoration:none">← static planner</a>
@@ -198,6 +246,12 @@ const ctl = {
   pause: $('ctl-pause'),
   status: $('ctl-status'),
   list: $('ac-list'),
+  watchToggle: $('watch-toggle'),
+  watchMiss: $('watch-miss'), watchMissLabel: $('watch-miss-label'),
+  watchLead: $('watch-lead'), watchLeadLabel: $('watch-lead-label'),
+  banner: $('watch-banner'),
+  bannerText: $('watch-banner-text'),
+  bannerSub: $('watch-banner-sub'),
 };
 const loc = {
   gps: $('loc-gps'), goe: $('loc-goe'),
@@ -245,6 +299,69 @@ function deselect() {
 }
 map.on('click', () => deselect());
 
+// Compute the aircraft state used for prediction. Curve mode only kicks in
+// when the smoothed track_rate is clearly non-zero; small spikes from
+// noisy ADS-B readings get filtered out by the median, and a genuine
+// maneuver onset is picked up via an adaptive override when the latest
+// two samples agree but disagree with the older median.
+const TURN_THRESHOLD_DPS = 1.0;        // °/s — below this, predict as straight
+const STRAIGHT_RATIO = 0.998;          // chord/path ≥ this → "straight"
+const LONG_WINDOW_MAX = 15;            // up to ~90 s of history at 6 s polls
+
+// Unit-vector mean of bearings — handles 0/360 wrap correctly.
+function meanTrack(samples) {
+  let x = 0, y = 0;
+  for (const h of samples) {
+    const r = (h.track || 0) * Math.PI / 180;
+    x += Math.cos(r); y += Math.sin(r);
+  }
+  return ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+}
+
+// Decide what aircraft state to feed into predict(). Strategy:
+//   1. If the recent ground track has been very nearly a straight line
+//      (chord ≈ path over a long ~90 s window), trust the long window:
+//      average track across it (cuts ADS-B noise) and force track_rate = 0.
+//   2. Otherwise the plane has been turning somewhere in the window.
+//      Use the latest reported track, plus a smoothed track_rate from a
+//      short window (with the 3-sample breakaway override for fresh
+//      maneuver onset).
+function effectiveState(state) {
+  const a = state.a;
+  const hist = state.history;
+  if (hist.length < 3) {
+    const rawRate = a.track_rate ?? 0;
+    return { ...a, track_rate: Math.abs(rawRate) >= TURN_THRESHOLD_DPS ? rawRate : 0 };
+  }
+
+  // --- long-window straightness test ---
+  const M = Math.min(LONG_WINDOW_MAX, hist.length);
+  const win = hist.slice(-M);
+  const first = win[0], lastH = win[win.length - 1];
+  let pathLen = 0;
+  for (let i = 1; i < win.length; i++) {
+    pathLen += haversine([win[i-1].lat, win[i-1].lon], [win[i].lat, win[i].lon]);
+  }
+  const chordLen = haversine([first.lat, first.lon], [lastH.lat, lastH.lon]);
+  const ratio = pathLen > 200 ? chordLen / pathLen : 1;     // skip degenerate
+  if (ratio >= STRAIGHT_RATIO) {
+    return { ...a, track: meanTrack(win), track_rate: 0 };
+  }
+
+  // --- recent-turn path: median of last 5 track_rate samples + breakaway ---
+  const N = Math.min(5, hist.length);
+  const recent = hist.slice(-N).map(h => h.track_rate ?? 0);
+  const sorted = recent.slice().sort((x, y) => x - y);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const k = Math.min(3, recent.length);
+  const last3 = recent.slice(-k);
+  const lastSpread = Math.max(...last3) - Math.min(...last3);
+  const lastAvg = last3.reduce((a, b) => a + b) / k;
+  const breakaway = lastSpread < 0.4 && Math.abs(lastAvg - median) > 1.0;
+  const est = breakaway ? lastAvg : median;
+  return { ...a, track_rate: Math.abs(est) >= TURN_THRESHOLD_DPS ? est : 0 };
+}
+
 function getBody() { return document.querySelector('input[name=body]:checked').value; }
 function reachM() { return parseInt(ctl.radius.value, 10) * 1000; }
 function windowSec() { return parseInt(ctl.window.value, 10) * 60; }
@@ -268,6 +385,57 @@ ctl.pause.addEventListener('click', () => {
   paused = !paused;
   ctl.pause.textContent = paused ? '▶ resume' : '⏸ pause';
 });
+
+// ---- watch mode (kitchen-window-friendly audio alert) ----
+let watchArmed = false;
+let audioCtx = null;
+
+function ensureAudio() {
+  if (audioCtx) return audioCtx;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function beep(freq, duration_ms, volume = 0.3, delay_ms = 0) {
+  const ac = ensureAudio();
+  const t = ac.currentTime + delay_ms / 1000;
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0, t);
+  gain.gain.linearRampToValueAtTime(volume, t + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + duration_ms / 1000);
+  osc.connect(gain).connect(ac.destination);
+  osc.start(t);
+  osc.stop(t + duration_ms / 1000 + 0.05);
+}
+
+function alertChirp() {
+  beep(880, 180, 0.35, 0);
+  beep(1320, 180, 0.35, 220);
+  beep(1760, 220, 0.35, 440);
+}
+
+ctl.watchToggle.addEventListener('click', () => {
+  watchArmed = !watchArmed;
+  ctl.watchToggle.textContent = watchArmed ? '🔔 watch ARMED' : '🔕 watch off';
+  ctl.banner.classList.toggle('armed', watchArmed);
+  if (!watchArmed) ctl.banner.style.display = 'none';
+  if (watchArmed) {
+    // Trigger audio init on this user gesture (required by browsers).
+    ensureAudio();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    beep(660, 100, 0.25);  // confirm beep
+  }
+});
+ctl.watchMiss.addEventListener('input', () => {
+  ctl.watchMissLabel.textContent = parseFloat(ctl.watchMiss.value).toFixed(2);
+});
+ctl.watchLead.addEventListener('input', () => {
+  ctl.watchLeadLabel.textContent = ctl.watchLead.value;
+});
+
 
 // ---- rendering ----
 const planeGroup = L.layerGroup().addTo(map);    // raw plane markers, always shown
@@ -343,6 +511,75 @@ function unitPerp(latlngA, latlngB) {
 
 function isFinitePt(p) { return Number.isFinite(p[0]) && Number.isFinite(p[1]); }
 
+// Angular radius of the photographed body in radians.
+//   Sun:  16.0' (mean)        Moon: 15.5' (mean; varies 14.7–16.8)
+const BODY_R_RAD = { sun: (16.0/60)*Math.PI/180, moon: (15.5/60)*Math.PI/180 };
+
+// Single threshold that decides whether a plane counts as "upcoming". The
+// same value drives the sidebar list, the map ribbons, and the watch
+// banner — see isActiveNow() below.
+const MIN_DT_S = 5;
+
+// One source of truth: a plane is "active" iff its dead-reckoned target
+// ribbon is reachable, finite, and its orthogonal foot is at least
+// MIN_DT_S seconds in the future. Returns the computeMiss() result so
+// callers can read miss/foot without re-running the math, or null.
+function isActiveNow(s, userPt, reachM) {
+  if (!s.target || !s.displayed) return null;
+  if (s.displayed.ribbon.length < 2) return null;
+  if (!Number.isFinite(s.target.dMin) || s.target.dMin > reachM) return null;
+  const m = computeMiss(s, userPt);
+  if (!m || !m.foot || !Number.isFinite(m.missRad)) return null;
+  if (m.foot.dt_s < MIN_DT_S) return null;
+  return m;
+}
+
+// Compute the on-sky miss-from-body-centre for aircraft `s` based on the
+// current dead-reckoned ribbon and the user's location.
+function computeMiss(s, userPt) {
+  if (!s || !s.displayed || !s.target || !s.target.steps) return null;
+  if (s.displayed.ribbon.length < 2) return null;
+  const foot = nearestFootOnRibbon(userPt, s.displayed.ribbon, s.target.steps);
+  if (!foot) return null;
+  const stepA = s.target.steps[foot.idx];
+  const stepB = s.target.steps[foot.idx + 1] || stepA;
+  const altAtFoot = stepA.alt_m + foot.t * (stepB.alt_m - stepA.alt_m);
+  const elAtFoot = stepA.el + foot.t * (stepB.el - stepA.el);
+  const slant_m = elAtFoot > 0.02 ? altAtFoot / Math.sin(elAtFoot) : Infinity;
+  const missRad = Number.isFinite(slant_m) ? foot.distance_m / slant_m : Infinity;
+  return { foot, missRad, slant_m, altAtFoot, elAtFoot };
+}
+
+// Foot of perpendicular from `userPt` ([lat,lon]) onto the polyline, returned
+// with the time-from-now (dt_s) interpolated linearly between the segment's
+// step endpoints. Works in a local tangent plane (metres east/north).
+function nearestFootOnRibbon(userPt, line, steps) {
+  if (!line || line.length < 2 || !steps || steps.length !== line.length) return null;
+  const cosLat = Math.cos(userPt[0] * Math.PI / 180);
+  // Project everything to metres relative to user.
+  const ax = []; const ay = [];
+  for (const p of line) {
+    if (!isFinitePt(p)) return null;
+    ax.push((p[1] - userPt[1]) * 111320 * cosLat);
+    ay.push((p[0] - userPt[0]) * 111320);
+  }
+  let best = null;
+  for (let i = 0; i < line.length - 1; i++) {
+    const dx = ax[i+1] - ax[i], dy = ay[i+1] - ay[i];
+    const lenSq = dx*dx + dy*dy;
+    if (lenSq < 1) continue;
+    let t = -(ax[i]*dx + ay[i]*dy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    const fx = ax[i] + t*dx, fy = ay[i] + t*dy;
+    const dist = Math.hypot(fx, fy);
+    if (best === null || dist < best.distance_m) {
+      const dtA = steps[i].dt_s, dtB = steps[i+1].dt_s;
+      best = { distance_m: dist, dt_s: dtA + t * (dtB - dtA), idx: i, t };
+    }
+  }
+  return best;
+}
+
 function bandPolygon(ribbon, steps) {
   if (ribbon.length < 2) return [];
   const upper = [], lower = [];
@@ -368,7 +605,21 @@ function bandPolygon(ribbon, steps) {
 //                 layers: { ribbon, band, labels:[], now } }
 
 function buildTarget(s, body, wSec, zObs, userPt) {
-  const rib = ribbon(s.a, s.t0_ms, body, wSec, 30, zObs);
+  // Use the smoothed/thresholded `eff` state for prediction; ribbon() also
+  // calls sigmaPerp which only inspects gs / track_rate / baro_rate, so
+  // confidence-band width still reflects the noisy raw rate via the
+  // existing 0.05°/s floor and dt growth.
+  const ribAircraft = { ...s.eff, gs: s.a.gs, baro_rate: s.a.baro_rate, alt_baro: s.a.alt_baro, lat: s.a.lat, lon: s.a.lon, track: s.a.track };
+
+  // Adaptive sampling — keep each step ≤ ~15° of arc so the polyline
+  // approximates the circle smoothly. Straight predictions stay at 30 s
+  // (~21 vertices for a 10-min window).
+  const omegaDps = Math.abs(ribAircraft.track_rate || 0);
+  let stepSec = 30;
+  if (omegaDps > 0.5) {
+    stepSec = Math.max(5, Math.round(15 / omegaDps));   // 15°/ω
+  }
+  const rib = ribbon(ribAircraft, s.t0_ms, body, wSec, stepSec, zObs);
   const band = bandPolygon(rib.ribbon, rib.steps);
   const dMin = rib.ribbon.length ? minDist(userPt, rib.ribbon) : Infinity;
   return { ribbon: rib.ribbon, track: rib.track, steps: rib.steps, band, dMin };
@@ -511,7 +762,7 @@ function render() {
   planeMarkers();
 
   let nReachable = 0;
-  const candidates = [];
+  let candidates = [];
 
   for (const s of acState.values()) {
     if (!s.a || !passes(s.a)) {
@@ -531,49 +782,76 @@ function render() {
       s.displayed = null;
       continue;
     }
-    nReachable++;
-    candidates.push(s);
 
-    // Initialise displayed on first appearance.
+    // Initialise displayed on first appearance — needed before computeMiss().
     if (!s.displayed) {
       s.displayed = {
         ribbon: target.ribbon.map(p => p.slice()),
         band: target.band.map(p => p.slice()),
       };
     } else if (s.displayed.ribbon.length !== target.ribbon.length) {
-      // Snap to new shape if length changed (window changed, horizon clipped, …)
       s.displayed.ribbon = target.ribbon.map(p => p.slice());
       s.displayed.band = target.band.map(p => p.slice());
     }
+
+    // Unified activity check: same function drives sidebar / ribbon / banner.
+    const m = isActiveNow(s, userPt, R);
+    if (!m) {
+      clearLayers(s);
+      continue;
+    }
+    s.lastMissRad = m.missRad;
+    s.lastFootDt = m.foot.dt_s;
+    nReachable++;
+    candidates.push(s);
     ensureLayers(s);
   }
 
-  // Sidebar list
-  candidates.sort((x, y) => x.target.dMin - y.target.dMin);
+  // Clear stale row refs (dropped planes lose them anyway).
+  for (const s of acState.values()) s.row = null;
+
+  // Sort the upcoming list by smallest miss.
+  candidates.sort((x, y) => x.lastMissRad - y.lastMissRad);
+
   if (!candidates.length) {
     ctl.list.innerHTML = '<i style="color:#888">no reachable transits in window</i>';
   } else {
-    ctl.list.innerHTML = candidates.map(s => {
+    ctl.list.innerHTML = candidates.map((s, idx) => {
       const fl = Math.round((s.a.alt_baro || 0) / 100);
       const type = s.a.t || '';
-      let bestStep = null, bestD = Infinity;
-      for (const step of s.target.steps) {
-        const d = haversine(userPt, step.obs);
-        if (d < bestD) { bestD = d; bestStep = step; }
+      if (idx === 0) {
+        return `<div class="ac-row best" data-hex="${s.hex}">
+          <div class="head">
+            <span class="swatch" style="background:${s.color}"></span>
+            <span class="cs">${s.callsign}</span>
+            <span style="color:#666; font-size:11px">${type} · FL${fl}</span>
+            <span class="eta" data-eta>T-—</span>
+          </div>
+          <div class="stats">
+            <div data-lead></div>
+            <div class="sub" data-sub></div>
+          </div>
+        </div>`;
       }
-      const dt = bestStep ? bestStep.dt_s : 0;
-      const m = Math.floor(dt / 60), sec = Math.round(dt % 60);
       return `<div class="ac-row" data-hex="${s.hex}">
         <span class="swatch" style="background:${s.color}"></span>
         <span class="cs">${s.callsign}</span>
-        <span class="eta">T-${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}</span>
-        <span class="meta">FL${fl} ${type}<br>${(bestD/1000).toFixed(1)} km away</span>
+        <span class="eta" data-eta>T-—</span>
+        <span class="meta" data-meta>FL${fl}</span>
       </div>`;
     }).join('');
-    ctl.list.querySelectorAll('.ac-row').forEach(row => {
+    ctl.list.querySelectorAll('.ac-row').forEach((row, idx) => {
+      const s = acState.get(row.dataset.hex);
+      if (!s) return;
+      s.row = {
+        el: row,
+        eta: row.querySelector('[data-eta]'),
+        meta: row.querySelector('[data-meta]'),
+        lead: row.querySelector('[data-lead]'),
+        sub: row.querySelector('[data-sub]'),
+        isBest: idx === 0,
+      };
       row.addEventListener('click', () => {
-        const s = acState.get(row.dataset.hex);
-        if (!s) return;
         selectAircraft(s.hex);
         if (s.displayed) map.fitBounds(L.latLngBounds(s.displayed.ribbon).pad(0.5));
       });
@@ -606,7 +884,8 @@ function tick() {
     if (!s.a || !Number.isFinite(s.a.lat) || !Number.isFinite(s.a.lon)) continue;
 
     const dt_since_poll = Math.max(0, (wallNow - s.t0_ms) / 1000);
-    const dr = predict(s.a, dt_since_poll);
+    const predAircraft = s.eff || s.a;
+    const dr = predict(predAircraft, dt_since_poll);
     const drLat = dr.lat - s.a.lat;
     const drLon = dr.lon - s.a.lon;
 
@@ -663,7 +942,127 @@ function tick() {
     if (s.layers.now && rD.length > 0) {
       s.layers.now.setLatLng(rD[0]);
     }
+
+    // Live sidebar update: T-minus to orthogonal foot, angular miss in
+    // degrees, transit duration, best-match panel.
+    if (s.row && rD.length >= 2 && s.target && s.target.steps) {
+      const userPt = [userLatLng.lat, userLatLng.lng];
+      const m = computeMiss(s, userPt);
+      if (m) {
+        const { foot, missRad, slant_m } = m;
+        const dt = Math.max(0, foot.dt_s);
+        const mm = String(Math.floor(dt / 60)).padStart(2, '0');
+        const ss = String(Math.round(dt % 60)).padStart(2, '0');
+        s.row.eta.textContent = `T-${mm}:${ss}`;
+
+        const body = getBody();
+        const R = BODY_R_RAD[body];
+        const R_deg = R * 180 / Math.PI;
+        const missDeg = missRad * 180 / Math.PI;
+        const inDisc = missRad < R;
+        const fl = Math.round((s.a.alt_baro || 0) / 100);
+        const type = s.a.t || '';
+        const dKm = (foot.distance_m / 1000).toFixed(foot.distance_m < 10000 ? 2 : 1);
+
+        let dur_s = null;
+        if (inDisc) {
+          const halfChord = Math.sqrt(R*R - missRad*missRad);
+          const v_ms = (s.a.gs || 250) * 0.514444;
+          dur_s = 2 * halfChord / (v_ms / slant_m);
+        }
+
+        if (s.row.isBest && s.row.lead) {
+          // Best-match top row gets the expanded detail block.
+          if (inDisc) {
+            s.row.lead.innerHTML =
+              `<span class="lead ok">⊙ on disc · ${dur_s.toFixed(2)} s</span>` +
+              ` &nbsp; miss ${missDeg.toFixed(3)}° (${(missRad/R).toFixed(2)} R)`;
+          } else {
+            s.row.lead.innerHTML =
+              `<span class="lead miss">miss ${missDeg.toFixed(3)}°</span>` +
+              ` &nbsp; (${(missRad/R).toFixed(2)} R, ${(missDeg - R_deg).toFixed(3)}° off disc)`;
+          }
+          const trkRate = (s.a.track_rate ?? 0);
+          const trkInfo = Math.abs(trkRate) > 0.1 ? ` · ${trkRate>0?'↻':'↺'}${Math.abs(trkRate).toFixed(1)}°/s` : '';
+          s.row.sub.innerHTML =
+            `gs ${Math.round(s.a.gs || 0)} kt · slant ${(slant_m/1000).toFixed(1)} km · ` +
+            `you ${dKm} km off line${trkInfo}`;
+        } else if (s.row.meta) {
+          // Compact row.
+          const html = inDisc
+            ? `<span class="ok">⊙${dur_s.toFixed(2)}s</span> · ${missDeg.toFixed(3)}° · FL${fl}`
+            : `<span class="miss">${missDeg.toFixed(3)}°</span> · FL${fl}`;
+          s.row.meta.innerHTML = html;
+        }
+        s.row.el.title =
+          `${s.callsign} ${type} · FL${fl}\n` +
+          `${dKm} km perpendicular to ribbon\n` +
+          `miss from ${body} centre: ${missDeg.toFixed(4)}° (${(missRad/R).toFixed(3)} R)\n` +
+          (inDisc
+            ? `→ inside disc · transit ${dur_s.toFixed(2)} s`
+            : `→ off disc by ${(missDeg - R_deg).toFixed(4)}°`);
+      }
+    }
   }
+  // ---- Per-frame visibility sync (one source of truth) ----
+  // Single pass: re-check each plane against isActiveNow() and bring the
+  // sidebar row, ribbon layers, AND watch banner all into agreement.
+  // A plane that drops below MIN_DT_S between polls disappears from all
+  // three places this frame.
+  {
+    const userPt2 = [userLatLng.lat, userLatLng.lng];
+    const R2 = reachM();
+    let best = null;
+    for (const s of acState.values()) {
+      const m = isActiveNow(s, userPt2, R2);
+      if (m) {
+        if (s.row && s.row.el) s.row.el.style.display = '';
+        if (!best || m.missRad < best.m.missRad) best = { s, m };
+      } else {
+        if (s.row && s.row.el) s.row.el.style.display = 'none';
+        if (s.layers && s.layers.ribbon) clearLayers(s);
+      }
+    }
+
+    // Watch banner & alert use the same `best`.
+    if (watchArmed && best) {
+      const body = getBody();
+      const R = BODY_R_RAD[body];
+      const { s, m } = best;
+      const missRad = m.missRad, slant = m.slant_m, dt = m.foot.dt_s;
+      const inDisc = missRad < R;
+      const missDeg = missRad * 180 / Math.PI;
+      const mm = String(Math.floor(dt / 60)).padStart(2, '0');
+      const ss = String(Math.round(dt % 60)).padStart(2, '0');
+      let durTxt = '', dur_s = null;
+      if (inDisc) {
+        const halfChord = Math.sqrt(R*R - missRad*missRad);
+        const v_ms = (s.a.gs || 250) * 0.514444;
+        dur_s = 2 * halfChord / (v_ms / slant);
+        durTxt = ` · <span class="ok">⊙${dur_s.toFixed(2)}s</span>`;
+      }
+      ctl.banner.style.display = 'block';
+      ctl.bannerText.innerHTML =
+        `<span class="big">${s.callsign}</span> T-${mm}:${ss}<br>` +
+        `<span class="${inDisc ? 'ok' : 'miss'}">${missDeg.toFixed(3)}°</span>` + durTxt;
+      const fl = Math.round((s.a.alt_baro || 0) / 100);
+      ctl.bannerSub.textContent = `${s.a.t || ''} · FL${fl} · slant ${(slant/1000).toFixed(1)} km`;
+
+      // Alert with 90s per-hex cooldown.
+      const maxMissRad = parseFloat(ctl.watchMiss.value) * Math.PI / 180;
+      const minLead = parseInt(ctl.watchLead.value, 10);
+      if (missRad <= maxMissRad && dt <= minLead) {
+        const lastAlert = s.alertedAtMs || 0;
+        if (Date.now() - lastAlert > 90000) {
+          alertChirp();
+          s.alertedAtMs = Date.now();
+        }
+      }
+    } else {
+      ctl.banner.style.display = 'none';
+    }
+  }
+
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
@@ -684,12 +1083,16 @@ async function pollOnce() {
       state.callsign = callsign;
       state.t0_ms = data.now_ms;
       state.lastSeen_ms = Date.now();
-      // Push position into history (de-dupe near-identical consecutive points).
+      // Push position + kinematics into history (de-dupe near-identical points).
       const last = state.history[state.history.length - 1];
       if (!last || Math.abs(last.lat - a.lat) > 1e-5 || Math.abs(last.lon - a.lon) > 1e-5) {
-        state.history.push({ lat: a.lat, lon: a.lon, t_ms: data.now_ms });
+        state.history.push({
+          lat: a.lat, lon: a.lon, t_ms: data.now_ms,
+          track: a.track, track_rate: a.track_rate ?? 0,
+        });
         if (state.history.length > HISTORY_MAX) state.history.shift();
       }
+      state.eff = effectiveState(state);
       acState.set(a.hex, state);
     }
     const cutoff = Date.now() - 13000;
