@@ -14,17 +14,37 @@
   const DEG_TO_RAD = Math.PI / 180;
   const SIGMA_PERP_CAP_M = 5000;
 
-  // Forward-predict a single aircraft Δ seconds from its sample time.
+  // Forward-predict a single aircraft Δ seconds from its sample time using
+  // a coordinated-turn model: constant ground speed, constant track_rate.
+  //
+  //   omega = track_rate (rad/s, signed; +ve = right turn)
+  //   r     = v / omega                          (signed turn radius, m)
+  //   θ(t)  = θ₀ + omega · t
+  //   ΔE(t) = r · (cos θ₀  − cos θ(t))
+  //   ΔN(t) = r · (sin θ(t) − sin θ₀)
+  //
+  // For omega → 0 this reduces (Taylor) to v·t·(sin θ₀, cos θ₀) — straight line.
   function predict(a, dt_s) {
     const v = (a.gs || 0) * KT_TO_MS;
     const vs = (a.baro_rate || 0) * FPM_TO_MS;
-    const theta = (a.track || 0) * DEG_TO_RAD;
-    const dE = v * Math.sin(theta) * dt_s;
-    const dN = v * Math.cos(theta) * dt_s;
+    const omega = (a.track_rate || 0) * DEG_TO_RAD;
+    const theta0 = (a.track || 0) * DEG_TO_RAD;
+
+    let dE, dN;
+    if (Math.abs(omega) < 1e-4 || v < 1e-3) {
+      dE = v * Math.sin(theta0) * dt_s;
+      dN = v * Math.cos(theta0) * dt_s;
+    } else {
+      const r = v / omega;                            // signed radius
+      const theta_t = theta0 + omega * dt_s;
+      dE = r * (Math.cos(theta0) - Math.cos(theta_t));
+      dN = r * (Math.sin(theta_t) - Math.sin(theta0));
+    }
+
     const lat = a.lat + dN / 111320;
     const lon = a.lon + dE / (111320 * Math.cos(a.lat * Math.PI / 180));
     const alt_m = (a.alt_baro || 0) * FT_TO_M + vs * dt_s;
-    return { lat, lon, alt_m };
+    return { lat, lon, alt_m, track_deg: (a.track || 0) + (a.track_rate || 0) * dt_s };
   }
 
   // Per-step perpendicular sigma for the confidence band.

@@ -232,6 +232,18 @@ loc.set.addEventListener('click', () => {
 let paused = false;
 let lastPoll = { now_ms: 0, ac: [] };
 const acState = new Map();   // hex -> aircraft state (see below)
+let selectedHex = null;      // null = nothing selected (all ribbons shown)
+
+function selectAircraft(hex) {
+  selectedHex = hex;
+  scheduleRender();
+}
+function deselect() {
+  if (selectedHex === null) return;
+  selectedHex = null;
+  scheduleRender();
+}
+map.on('click', () => deselect());
 
 function getBody() { return document.querySelector('input[name=body]:checked').value; }
 function reachM() { return parseInt(ctl.radius.value, 10) * 1000; }
@@ -285,11 +297,15 @@ function planeMarkers() {
       s.planeMarker = L.marker(pos, { icon: planeIcon(s.color, s.a.track ?? 0) })
         .bindTooltip(tooltip, { direction: 'top', offset: [0, -14] })
         .addTo(planeGroup);
+      s.planeMarker.on('click', (e) => {
+        L.DomEvent.stopPropagation(e);
+        selectAircraft(s.hex);
+      });
     } else {
       s.planeMarker.setLatLng(pos);
-      s.planeMarker.setIcon(planeIcon(s.color, s.a.track ?? 0));
       s.planeMarker.setTooltipContent(tooltip);
     }
+    s.renderedTrack = s.a.track ?? 0;     // baseline for per-frame rotation
   }
   for (const s of acState.values()) {
     if (!seen.has(s.hex) && s.planeMarker) {
@@ -297,6 +313,15 @@ function planeMarkers() {
       s.planeMarker = null;
     }
   }
+}
+
+// Cheap per-frame icon rotation: tweak the inner div's transform without
+// rebuilding the L.divIcon DOM.
+function setPlaneRotation(marker, track) {
+  const el = marker && marker.getElement();
+  if (!el) return;
+  const inner = el.firstElementChild;
+  if (inner) inner.style.transform = `rotate(${track}deg)`;
 }
 
 // ---- geometry helpers (for confidence band) ----
@@ -354,6 +379,7 @@ function clearLayers(s) {
   if (s.layers.ribbon) ribbonGroup.removeLayer(s.layers.ribbon);
   if (s.layers.band) ribbonGroup.removeLayer(s.layers.band);
   if (s.layers.now) ribbonGroup.removeLayer(s.layers.now);
+  if (s.layers.gtrack) ribbonGroup.removeLayer(s.layers.gtrack);
   if (s.layers.labels) for (const m of s.layers.labels) ribbonGroup.removeLayer(m);
   s.layers = {};
 }
@@ -374,12 +400,32 @@ function ensureLayers(s) {
     s.layers.ribbon = L.polyline(s.displayed.ribbon, {
       color: s.color, weight: 3, opacity: 0.75,
     }).addTo(ribbonGroup);
+    s.layers.ribbon.on('click', (e) => { L.DomEvent.stopPropagation(e); selectAircraft(s.hex); });
     s.layers.now = L.circleMarker(s.displayed.ribbon[0] || [0,0], {
       color: '#fff', fillColor: s.color, fillOpacity: 1, weight: 2, radius: 7,
     }).addTo(ribbonGroup);
     s.layers.now.bindTooltip('', { permanent: true, direction: 'right', offset: [10, 0] });
+    s.layers.now.on('click', (e) => { L.DomEvent.stopPropagation(e); selectAircraft(s.hex); });
     s.layers.labels = [];
   }
+  // Selected aircraft gets a dotted "predicted ground track" overlay.
+  if (selectedHex === s.hex) {
+    if (!s.layers.gtrack) {
+      s.layers.gtrack = L.polyline(s.target.track, {
+        color: s.color, weight: 2.5, opacity: 0.85, dashArray: '6,5',
+      }).addTo(ribbonGroup);
+    } else {
+      s.layers.gtrack.setLatLngs(s.target.track);
+    }
+  } else if (s.layers.gtrack) {
+    ribbonGroup.removeLayer(s.layers.gtrack);
+    s.layers.gtrack = null;
+  }
+  // Dim non-selected when something is selected.
+  const dim = selectedHex !== null && selectedHex !== s.hex;
+  s.layers.ribbon.setStyle({ opacity: dim ? 0.18 : 0.85, weight: dim ? 2 : (selectedHex === s.hex ? 4 : 3) });
+  if (s.layers.band) s.layers.band.setStyle({ fillOpacity: dim ? 0.04 : 0.14 });
+  s.layers.now.setStyle({ opacity: dim ? 0.3 : 1, fillOpacity: dim ? 0.3 : 1 });
   // Time-label markers, one per 30s step
   const labelSteps = s.target.steps.filter(st => st.dt_s > 0 && st.dt_s % 30 === 0);
   // Ensure marker count matches labelSteps; create/destroy as needed
@@ -499,7 +545,9 @@ function render() {
     ctl.list.querySelectorAll('.ac-row').forEach(row => {
       row.addEventListener('click', () => {
         const s = acState.get(row.dataset.hex);
-        if (s && s.displayed) map.fitBounds(L.latLngBounds(s.displayed.ribbon).pad(0.5));
+        if (!s) return;
+        selectAircraft(s.hex);
+        if (s.displayed) map.fitBounds(L.latLngBounds(s.displayed.ribbon).pad(0.5));
       });
     });
   }
@@ -534,9 +582,13 @@ function tick() {
     const drLat = dr.lat - s.a.lat;
     const drLon = dr.lon - s.a.lon;
 
-    // Move the plane marker every frame.
+    // Move the plane marker every frame and rotate to current heading.
     if (s.planeMarker && Number.isFinite(dr.lat) && Number.isFinite(dr.lon)) {
       s.planeMarker.setLatLng([dr.lat, dr.lon]);
+      if (Number.isFinite(dr.track_deg) && Math.abs(dr.track_deg - (s.renderedTrack ?? 0)) > 0.5) {
+        setPlaneRotation(s.planeMarker, dr.track_deg);
+        s.renderedTrack = dr.track_deg;
+      }
     }
 
     if (!s.target || !s.displayed || !s.layers || !s.layers.ribbon) continue;
