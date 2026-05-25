@@ -659,10 +659,9 @@ function tick() {
     }
 
     // Now-target lives at the ribbon's dt=0 vertex (which is "right now").
+    // Tooltip text is owned by ensureLayers() — don't touch it here.
     if (s.layers.now && rD.length > 0) {
       s.layers.now.setLatLng(rD[0]);
-      const fl = Math.round((s.a.alt_baro || 0) / 100);
-      s.layers.now.setTooltipContent(`${s.callsign} · transit NOW · FL${fl}`);
     }
   }
   requestAnimationFrame(tick);
