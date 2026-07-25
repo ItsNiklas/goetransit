@@ -77,6 +77,19 @@ math: `buildTarget()` → ribbon shape via `LiveADSB.ribbon()` → SunCalc per
 step. It also builds the sidebar HTML structure and calls `ensureLayers()`.
 Per-frame work stays in `tick()`.
 
+GPS is a live follow (`watchPosition`), not a one-shot: while active the
+user marker tracks the phone and `tick()` picks the new position up every
+frame, so miss/T-minus/preview update as you walk. Dragging the marker,
+`🏠 Göttingen`, or a manual set stops the follow (`stopGps()`).
+
+The on-disc preview (`updateDiskViz()`, bottom-left card) draws the
+selected plane's silhouette on the body's disc at true relative scale
+(`TYPE_DIMS` length/span ÷ slant). Its offset-from-centre projects the
+user's ground offset perpendicular to the line of sight — including the
+`sin(el)` foreshortening of the along-azimuth component — so it is *more*
+exact than `computeMiss()`'s flat `d/slant`. Sky frame: x = increasing
+azimuth, y = zenith, 100 SVG px = 1 body radius.
+
 Plane triangles are **always** shown for every ADS-B return — independent
 of any filter. Past attempts to gate them caused flicker.
 

@@ -83,6 +83,17 @@
     .appnav a { padding: 7px 12px; border-radius: 6px; text-decoration: none; color: #345; }
     .appnav a.active { background: #345; color: #fff; }
 
+    /* On-disc transit preview for the selected plane */
+    .disk-card {
+      position: absolute; left: 10px; bottom: 40px; z-index: 999; width: 200px;
+      background: #fffd; border-radius: 8px; box-shadow: 0 1px 6px #0004;
+      padding: 8px 10px; font: 12px/1.35 system-ui, sans-serif;
+    }
+    .disk-card .head { display: flex; justify-content: space-between; gap: 6px; }
+    .disk-card svg { display: block; width: 100%; height: auto; margin: 4px 0 2px; }
+    .disk-card .sub { color: #555; font-variant-numeric: tabular-nums; }
+    @media (max-width: 700px) { .disk-card { width: 150px; bottom: 64px; } }
+
 
     /* Mobile drawer toggles — visible only on narrow screens. */
     .drawer-toggle {
@@ -128,8 +139,35 @@
   <a href="index.html" class="active">✈ Live</a>
   <a href="planner.html">🗺 Planner</a>
 </nav>
+<div id="disk-card" class="disk-card" style="display:none">
+  <div class="head"><b id="disk-title">☀️ disc preview</b><span id="disk-cs" style="color:#666"></span></div>
+  <svg id="disk-svg" viewBox="-130 -130 260 260">
+    <defs>
+      <radialGradient id="grad-sun">
+        <stop offset="0%" stop-color="#ffd76e"/><stop offset="75%" stop-color="#ffb023"/><stop offset="100%" stop-color="#f28500"/>
+      </radialGradient>
+      <radialGradient id="grad-moon">
+        <stop offset="0%" stop-color="#e9ebf1"/><stop offset="100%" stop-color="#b6bcca"/>
+      </radialGradient>
+    </defs>
+    <circle id="disk-body" r="100" fill="url(#grad-sun)" stroke="#0003" stroke-width="1"/>
+    <line x1="0" y1="-100" x2="0" y2="-108" stroke="#999" stroke-width="2"/>
+    <text x="0" y="-114" text-anchor="middle" font-size="11" fill="#999">zenith</text>
+    <line id="disk-chord" stroke="#0007" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <!-- Airliner top-view silhouette: unit box (−0.5..0.5 both axes), nose +x.
+         Scaled per frame to (length, span) in px via transform. -->
+    <g id="disk-plane" style="display:none">
+      <path d="M 0.50 0 L 0.44 -0.03 L 0.10 -0.04 L -0.14 -0.50 L -0.21 -0.50 L -0.12 -0.04
+               L -0.36 -0.03 L -0.47 -0.18 L -0.50 -0.18 L -0.47 -0.02 L -0.50 0
+               L -0.47 0.02 L -0.50 0.18 L -0.47 0.18 L -0.36 0.03
+               L -0.12 0.04 L -0.21 0.50 L -0.14 0.50 L 0.10 0.04 L 0.44 0.03 Z"
+            fill="#14181d"/>
+    </g>
+  </svg>
+  <div class="sub" id="disk-sub"></div>
+</div>
 <div id="sidebar" class="sidebar">
-  <h3>Upcoming transits</h3>
+  <h3>🔭 Upcoming transits</h3>
   <div id="ac-list" style="font-size:11px;color:#888">(waiting for ADS-B…)</div>
 </div>
 
@@ -181,6 +219,7 @@ function setUserLatLng(ll, { center = false, fromMarker = false } = {}) {
   if (center) map.setView(ll, map.getZoom());
   scheduleRender();
 }
+userMarker.on('dragstart', () => stopGps());
 userMarker.on('drag', e => setUserLatLng(e.target.getLatLng(), { fromMarker: true }));
 
 // ---- controls panel ----
@@ -188,11 +227,11 @@ const ControlsPanel = L.Control.extend({ options: { position: 'topleft' } });
 ControlsPanel.prototype.onAdd = function () {
   const div = L.DomUtil.create('div', 'panel');
   div.innerHTML = `
-    <h3>Live transit predictor</h3>
+    <h3>✈️ Live transit predictor</h3>
     <label>Body</label>
     <div class="row">
-      <label><input type="radio" name="body" value="sun" checked> sun</label>
-      <label><input type="radio" name="body" value="moon"> moon</label>
+      <label><input type="radio" name="body" value="sun" checked> ☀️ sun</label>
+      <label><input type="radio" name="body" value="moon"> 🌙 moon</label>
     </div>
     <label>Reach radius <span id="ctl-radius-label">20</span> km</label>
     <input type="range" id="ctl-radius" min="5" max="80" step="1" value="20">
@@ -201,10 +240,11 @@ ControlsPanel.prototype.onAdd = function () {
     <label>Observer elev. <span id="ctl-elev-label">200</span> m</label>
     <input type="range" id="ctl-elev" min="0" max="1200" step="10" value="200">
 
-    <h4>My location</h4>
+    <h4>📍 My location</h4>
     <div class="row">
-      <button id="loc-gps" title="Use browser geolocation">📍 GPS</button>
-      <button id="loc-goe" title="Reset to Göttingen">⌂ Göttingen</button>
+      <button id="loc-gps" title="Follow your position live (tap again to stop)">📡 GPS live</button>
+      <button id="loc-goe" title="Reset to Göttingen">🏠 Göttingen</button>
+      <span id="loc-acc" style="color:#888; font-size:11px"></span>
     </div>
     <div class="row" style="margin-top:4px">
       <input type="number" id="loc-lat" step="0.0001" placeholder="lat">
@@ -235,31 +275,49 @@ const ctl = {
   list: $('ac-list'),
 };
 const loc = {
-  gps: $('loc-gps'), goe: $('loc-goe'),
+  gps: $('loc-gps'), goe: $('loc-goe'), acc: $('loc-acc'),
   lat: $('loc-lat'), lon: $('loc-lon'), set: $('loc-set'),
 };
 loc.lat.value = userLatLng.lat.toFixed(5);
 loc.lon.value = userLatLng.lng.toFixed(5);
 
+// Live GPS follow: watchPosition keeps the reference marker glued to the
+// phone as you walk; tick() reads userLatLng every frame, so miss angles,
+// T-minus and the disc preview all update continuously. Dragging the marker
+// or setting a position manually stops the follow.
+let gpsWatchId = null;
+let gpsFirstFix = false;
+function stopGps() {
+  if (gpsWatchId === null) return;
+  navigator.geolocation.clearWatch(gpsWatchId);
+  gpsWatchId = null;
+  loc.gps.textContent = '📡 GPS live';
+  loc.acc.textContent = '';
+}
 loc.gps.addEventListener('click', () => {
   if (!navigator.geolocation) { ctl.status.textContent = 'geolocation unavailable'; return; }
-  loc.gps.textContent = '… GPS';
-  navigator.geolocation.getCurrentPosition(
+  if (gpsWatchId !== null) { stopGps(); return; }
+  loc.gps.textContent = '⏳ GPS…';
+  gpsFirstFix = true;
+  gpsWatchId = navigator.geolocation.watchPosition(
     pos => {
-      loc.gps.textContent = '📍 GPS';
-      setUserLatLng(L.latLng(pos.coords.latitude, pos.coords.longitude), { center: true });
+      loc.gps.textContent = '🛑 stop GPS';
+      loc.acc.textContent = `±${Math.round(pos.coords.accuracy)} m`;
+      setUserLatLng(L.latLng(pos.coords.latitude, pos.coords.longitude), { center: gpsFirstFix });
+      gpsFirstFix = false;
     },
     err => {
-      loc.gps.textContent = '📍 GPS';
-      ctl.status.textContent = `GPS denied: ${err.message}`;
+      stopGps();
+      ctl.status.textContent = `GPS: ${err.message}`;
     },
-    { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 }
   );
 });
-loc.goe.addEventListener('click', () => setUserLatLng(L.latLng(GOE), { center: true }));
+loc.goe.addEventListener('click', () => { stopGps(); setUserLatLng(L.latLng(GOE), { center: true }); });
 loc.set.addEventListener('click', () => {
   const lat = parseFloat(loc.lat.value), lon = parseFloat(loc.lon.value);
   if (Number.isFinite(lat) && Number.isFinite(lon)) {
+    stopGps();
     setUserLatLng(L.latLng(lat, lon), { center: true });
   }
 });
@@ -531,6 +589,103 @@ function bandPolygon(ribbon, steps) {
   return upper.concat(lower.reverse());
 }
 
+// ---- on-disc transit preview (selected aircraft) ----
+// [length m, wingspan m] per ICAO type; anything unknown gets a generic
+// 40 m × 36 m narrowbody.
+const TYPE_DIMS = {
+  A319: [33.8, 35.8], A320: [37.6, 35.8], A20N: [37.6, 35.8], A321: [44.5, 35.8], A21N: [44.5, 35.8],
+  B737: [33.6, 35.8], B738: [39.5, 35.8], B38M: [39.5, 35.9], B739: [42.1, 35.8], B39M: [42.2, 35.9],
+  BCS1: [35.0, 35.1], BCS3: [38.7, 35.1], E190: [36.2, 28.7], E195: [41.5, 35.1], E75L: [31.7, 28.7],
+  CRJ9: [36.2, 24.9], AT76: [27.2, 27.1], DH8D: [32.8, 28.4],
+  A332: [58.8, 60.3], A333: [63.7, 60.3], A339: [63.7, 64.0], A343: [63.7, 60.3],
+  A359: [66.8, 64.8], A35K: [73.8, 64.8], A388: [72.7, 79.8],
+  B744: [70.7, 64.4], B748: [76.3, 68.4], B752: [47.3, 38.1], B763: [54.9, 47.6],
+  B772: [63.7, 60.9], B77W: [73.9, 64.8], B788: [56.7, 60.1], B789: [62.8, 60.1], B78X: [68.3, 60.1],
+};
+const DEFAULT_DIMS = [40, 36];
+
+const disk = {
+  card: $('disk-card'), title: $('disk-title'), cs: $('disk-cs'),
+  body: $('disk-body'), chord: $('disk-chord'),
+  plane: $('disk-plane'), sub: $('disk-sub'),
+};
+
+// Draw where/how the selected plane crosses the body's disc: correct
+// relative size (type length & span / slant), crossing angle (apparent sky
+// velocity projected onto the disc) and offset from centre (your ground
+// offset from the ribbon, projected perpendicular to the line of sight —
+// this includes the sin(el) foreshortening of the along-azimuth component).
+// Sky frame: x → increasing azimuth ("right" when facing the body),
+// y → zenith. 100 SVG px = 1 body radius.
+function updateDiskViz(s, userPt) {
+  if (!s || !s.a) { disk.card.style.display = 'none'; return; }
+  const body = getBody();
+  disk.card.style.display = '';
+  disk.title.textContent = body === 'sun' ? '☀️ disc preview' : '🌙 disc preview';
+  disk.body.setAttribute('fill', body === 'sun' ? 'url(#grad-sun)' : 'url(#grad-moon)');
+  disk.cs.textContent = s.callsign;
+  const m = computeMiss(s, userPt);
+  if (!m || !Number.isFinite(m.slant_m) || !Number.isFinite(m.missRad)) {
+    disk.plane.style.display = 'none';
+    disk.chord.style.display = 'none';
+    disk.sub.textContent = 'no transit line in the window 🚫';
+    return;
+  }
+  const R = BODY_R_RAD[body];
+  const rD = s.displayed.ribbon;
+  const i = m.foot.idx, ft = m.foot.t;
+  const p1 = rD[Math.min(i + 1, rD.length - 1)];
+  const footLat = rD[i][0] + (p1[0] - rD[i][0]) * ft;
+  const footLon = rD[i][1] + (p1[1] - rD[i][1]) * ft;
+  const stA = s.target.steps[i];
+  const stB = s.target.steps[Math.min(i + 1, s.target.steps.length - 1)];
+  let dAz = stB.az - stA.az;
+  if (dAz > Math.PI) dAz -= 2 * Math.PI;
+  if (dAz < -Math.PI) dAz += 2 * Math.PI;
+  const az = stA.az + dAz * ft;
+  const el = m.elAtFoot;
+  const right = [Math.cos(az), -Math.sin(az), 0];
+  const up = [-Math.sin(az) * Math.sin(el), -Math.cos(az) * Math.sin(el), Math.cos(el)];
+  // Plane image offset from disc centre, in body radii.
+  const cosLat = Math.cos(userPt[0] * Math.PI / 180);
+  const dE = (userPt[1] - footLon) * 111320 * cosLat;
+  const dN = (userPt[0] - footLat) * 111320;
+  const ox = -(dE * right[0] + dN * right[1]) / m.slant_m / R;
+  const oy = -(dE * up[0] + dN * up[1]) / m.slant_m / R;
+  // Crossing angle from the apparent sky velocity.
+  const eff = s.eff || s.a;
+  const tau = ((eff.track || 0) + (eff.track_rate || 0) * m.foot.dt_s) * Math.PI / 180;
+  const v = (s.a.gs || 0) * 0.514444;
+  const v3 = [v * Math.sin(tau), v * Math.cos(tau), (s.a.baro_rate || 0) * 0.00508];
+  const vx = v3[0] * right[0] + v3[1] * right[1] + v3[2] * right[2];
+  const vy = v3[0] * up[0] + v3[1] * up[1] + v3[2] * up[2];
+  const phi = Math.atan2(vy, vx);
+  // SVG y points down.
+  let px = ox * 100, py = -oy * 100;
+  const rr = Math.hypot(px, py);
+  if (rr > 118) { px *= 118 / rr; py *= 118 / rr; }   // keep visible near the rim
+  const deg = -phi * 180 / Math.PI;
+  const dims = TYPE_DIMS[(s.a.t || '').toUpperCase()] || DEFAULT_DIMS;
+  const lenPx = dims[0] / m.slant_m / R * 100;
+  const spanPx = dims[1] / m.slant_m / R * 100;
+  disk.plane.style.display = '';
+  disk.plane.setAttribute('transform',
+    `translate(${px.toFixed(1)} ${py.toFixed(1)}) rotate(${deg.toFixed(1)}) scale(${lenPx.toFixed(1)} ${spanPx.toFixed(1)})`);
+  const cx = Math.cos(-phi), cy = Math.sin(-phi);
+  disk.chord.style.display = '';
+  disk.chord.setAttribute('x1', (px - cx * 400).toFixed(0));
+  disk.chord.setAttribute('y1', (py - cy * 400).toFixed(0));
+  disk.chord.setAttribute('x2', (px + cx * 400).toFixed(0));
+  disk.chord.setAttribute('y2', (py + cy * 400).toFixed(0));
+  const missR = m.missRad / R;
+  const missDeg = m.missRad * 180 / Math.PI;
+  disk.sub.innerHTML =
+    `${s.a.t || 'plane'} · ${dims[0]} m @ ${(m.slant_m / 1000).toFixed(1)} km ≈ ${(lenPx / 100).toFixed(2)} R<br>` +
+    (missR < 1
+      ? `🎯 on disc · miss ${missR.toFixed(2)} R (${missDeg.toFixed(2)}°)`
+      : `❌ off disc · miss ${missR.toFixed(2)} R (${missDeg.toFixed(2)}°)`);
+}
+
 // ---- per-aircraft rendering ----
 // state per hex: {hex, a, callsign, color, t0_ms, lastSeen_ms, planeMarker,
 //                 target: {ribbon, track, steps, band, reachable, dMin},
@@ -796,9 +951,9 @@ function render() {
   // Filter funnel + poll health + current body position at the user's spot.
   const { A: bA, e: bE } = bodyDir(new Date(), body, userPt[0], userPt[1]);
   ctl.status.innerHTML = `
-    ac ${acState.size} → pass ${nPass} → reach ${nReach} → active ${candidates.length}<br>
-    poll ${((Date.now() - lastPoll.now_ms) / 1000).toFixed(1)} s ago · fetch ${pollStats.dur_ms} ms · errors ${pollStats.errors}<br>
-    ${body} az ${(bA * 180 / Math.PI).toFixed(1)}° · el ${(bE * 180 / Math.PI).toFixed(1)}°
+    ✈️ ac ${acState.size} → pass ${nPass} → reach ${nReach} → active ${candidates.length}<br>
+    📶 poll ${((Date.now() - lastPoll.now_ms) / 1000).toFixed(1)} s ago · fetch ${pollStats.dur_ms} ms · errors ${pollStats.errors}<br>
+    ${body === 'sun' ? '☀️' : '🌙'} az ${(bA * 180 / Math.PI).toFixed(1)}° · el ${(bE * 180 / Math.PI).toFixed(1)}°
   `;
 
   // Selected-plane diagnostics: raw vs smoothed kinematics, which smoothing
@@ -935,12 +1090,12 @@ function tick() {
           // Best-match top row gets the expanded detail block.
           if (inDisc) {
             s.row.lead.innerHTML =
-              `<span class="lead ok">⊙ on disc · ${dur_s.toFixed(2)} s</span>` +
-              ` &nbsp; miss ${missDeg.toFixed(3)}° (${(missRad/R).toFixed(2)} R)`;
+              `<span class="lead ok">🎯 on disc · ${dur_s.toFixed(2)} s</span>` +
+              ` &nbsp; miss ${missDeg.toFixed(2)}° (${(missRad/R).toFixed(2)} R)`;
           } else {
             s.row.lead.innerHTML =
-              `<span class="lead miss">miss ${missDeg.toFixed(3)}°</span>` +
-              ` &nbsp; (${(missRad/R).toFixed(2)} R, ${(missDeg - R_deg).toFixed(3)}° off disc)`;
+              `<span class="lead miss">miss ${missDeg.toFixed(2)}°</span>` +
+              ` &nbsp; (${(missRad/R).toFixed(2)} R, ${(missDeg - R_deg).toFixed(2)}° off disc)`;
           }
           const trkRate = (s.a.track_rate ?? 0);
           const trkInfo = Math.abs(trkRate) > 0.1 ? ` · ${trkRate>0?'↻':'↺'}${Math.abs(trkRate).toFixed(1)}°/s` : '';
@@ -950,17 +1105,17 @@ function tick() {
         } else if (s.row.meta) {
           // Compact row.
           const html = inDisc
-            ? `<span class="ok">⊙${dur_s.toFixed(2)}s</span> · ${missDeg.toFixed(3)}° · FL${fl}`
-            : `<span class="miss">${missDeg.toFixed(3)}°</span> · FL${fl}`;
+            ? `<span class="ok">🎯${dur_s.toFixed(2)}s</span> · ${missDeg.toFixed(2)}° · FL${fl}`
+            : `<span class="miss">${missDeg.toFixed(2)}°</span> · FL${fl}`;
           s.row.meta.innerHTML = html;
         }
         s.row.el.title =
           `${s.callsign} ${type} · FL${fl}\n` +
           `${dKm} km perpendicular to ribbon\n` +
-          `miss from ${body} centre: ${missDeg.toFixed(4)}° (${(missRad/R).toFixed(3)} R)\n` +
+          `miss from ${body} centre: ${missDeg.toFixed(2)}° (${(missRad/R).toFixed(2)} R)\n` +
           (inDisc
             ? `→ inside disc · transit ${dur_s.toFixed(2)} s`
-            : `→ off disc by ${(missDeg - R_deg).toFixed(4)}°`);
+            : `→ off disc by ${(missDeg - R_deg).toFixed(2)}°`);
       }
     }
   }
@@ -980,6 +1135,8 @@ function tick() {
         if (s.layers && s.layers.ribbon) clearLayers(s);
       }
     }
+    // On-disc preview follows the selected plane (and your live position).
+    updateDiskViz(selectedHex !== null ? acState.get(selectedHex) : null, userPt2);
   }
 
   requestAnimationFrame(tick);
