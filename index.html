@@ -527,6 +527,11 @@ function isActiveNow(s, userPt, reachM) {
 
 // Compute the on-sky miss-from-body-centre for aircraft `s` based on the
 // current dead-reckoned ribbon and the user's location.
+//
+// Exact sky projection: a ground offset δ from the ribbon shifts the plane's
+// image by |δ⊥LOS| / slant. The component of δ along the body azimuth is
+// foreshortened by sin(el); only the component perpendicular to the azimuth
+// maps 1:1. Flat d/slant overestimates the miss by up to 1/sin(el).
 function computeMiss(s, userPt) {
   if (!s || !s.displayed || !s.target || !s.target.steps) return null;
   if (s.displayed.ribbon.length < 2) return null;
@@ -536,9 +541,53 @@ function computeMiss(s, userPt) {
   const stepB = s.target.steps[foot.idx + 1] || stepA;
   const altAtFoot = stepA.alt_m + foot.t * (stepB.alt_m - stepA.alt_m);
   const elAtFoot = stepA.el + foot.t * (stepB.el - stepA.el);
+  let dAz = stepB.az - stepA.az;
+  if (dAz > Math.PI) dAz -= 2 * Math.PI;
+  else if (dAz < -Math.PI) dAz += 2 * Math.PI;
+  const azAtFoot = stepA.az + foot.t * dAz;
   const slant_m = elAtFoot > 0.02 ? altAtFoot / Math.sin(elAtFoot) : Infinity;
-  const missRad = Number.isFinite(slant_m) ? foot.distance_m / slant_m : Infinity;
-  return { foot, missRad, slant_m, altAtFoot, elAtFoot };
+  if (!Number.isFinite(slant_m)) {
+    return { foot, missRad: Infinity, slant_m, altAtFoot, elAtFoot, azAtFoot, sky: null };
+  }
+  // Sky frame at the body: x → increasing azimuth, y → zenith (both ⊥ LOS).
+  // The ground offset foot→user projects to the plane's image offset O (rad,
+  // sign: image shifts opposite to observer motion); the ground velocity
+  // projects to the apparent sky velocity V (m/s at slant range). Miss =
+  // perpendicular distance from disc centre to the apparent path: |O × V̂|.
+  // Along-azimuth components foreshorten by sin(el) — flat d/slant ignores
+  // this and overestimates the miss by up to 1/sin(el).
+  const rD = s.displayed.ribbon;
+  const p1 = rD[Math.min(foot.idx + 1, rD.length - 1)];
+  const footLat = rD[foot.idx][0] + (p1[0] - rD[foot.idx][0]) * foot.t;
+  const footLon = rD[foot.idx][1] + (p1[1] - rD[foot.idx][1]) * foot.t;
+  const cosLat = Math.cos(userPt[0] * Math.PI / 180);
+  const dE = (userPt[1] - footLon) * 111320 * cosLat;
+  const dN = (userPt[0] - footLat) * 111320;
+  const sinE = Math.sin(elAtFoot), cosE = Math.cos(elAtFoot);
+  const rightE = Math.cos(azAtFoot), rightN = -Math.sin(azAtFoot);
+  const upE = -Math.sin(azAtFoot) * sinE, upN = -Math.cos(azAtFoot) * sinE;
+  const ox = -(dE * rightE + dN * rightN) / slant_m;
+  const oy = -(dE * upE + dN * upN) / slant_m;
+  const eff = s.eff || s.a;
+  const tau = ((eff.track || 0) + (eff.track_rate || 0) * foot.dt_s) * Math.PI / 180;
+  const v = (s.a.gs || 0) * 0.514444;
+  const vE = v * Math.sin(tau), vN = v * Math.cos(tau);
+  const vx = vE * rightE + vN * rightN;
+  const vy = vE * upE + vN * upN + ((s.a.baro_rate || 0) * 0.00508) * cosE;
+  const vNorm = Math.hypot(vx, vy);
+  const missRad = vNorm > 1e-6
+    ? Math.abs(ox * vy - oy * vx) / vNorm
+    : Math.hypot(ox, oy);
+  return { foot, missRad, slant_m, altAtFoot, elAtFoot, azAtFoot, sky: { ox, oy, vx, vy, vNorm } };
+}
+
+// Chord-crossing duration (s) from the apparent angular sky speed
+// |V|/slant. Flying along the body azimuth appears slower (sin el) →
+// longer transit than the flat gs/slant estimate.
+function transitDuration(s, m, R) {
+  if (!(m.missRad < R) || !Number.isFinite(m.slant_m) || !m.sky) return null;
+  const halfChord = Math.sqrt(R * R - m.missRad * m.missRad);
+  return 2 * halfChord * m.slant_m / Math.max(m.sky.vNorm, 1);
 }
 
 // Foot of perpendicular from `userPt` ([lat,lon]) onto the polyline, returned
@@ -625,65 +674,54 @@ function updateDiskViz(s, userPt) {
   disk.body.setAttribute('fill', body === 'sun' ? 'url(#grad-sun)' : 'url(#grad-moon)');
   disk.cs.textContent = s.callsign;
   const m = computeMiss(s, userPt);
-  if (!m || !Number.isFinite(m.slant_m) || !Number.isFinite(m.missRad)) {
+  if (!m || !m.sky || !Number.isFinite(m.missRad)) {
     disk.plane.style.display = 'none';
     disk.chord.style.display = 'none';
     disk.sub.textContent = 'no transit line in the window 🚫';
     return;
   }
+  // All geometry comes straight from computeMiss's sky frame (x → increasing
+  // azimuth, y → zenith), so the caption, the sidebar and this drawing are
+  // the same numbers by construction.
   const R = BODY_R_RAD[body];
-  const rD = s.displayed.ribbon;
-  const i = m.foot.idx, ft = m.foot.t;
-  const p1 = rD[Math.min(i + 1, rD.length - 1)];
-  const footLat = rD[i][0] + (p1[0] - rD[i][0]) * ft;
-  const footLon = rD[i][1] + (p1[1] - rD[i][1]) * ft;
-  const stA = s.target.steps[i];
-  const stB = s.target.steps[Math.min(i + 1, s.target.steps.length - 1)];
-  let dAz = stB.az - stA.az;
-  if (dAz > Math.PI) dAz -= 2 * Math.PI;
-  if (dAz < -Math.PI) dAz += 2 * Math.PI;
-  const az = stA.az + dAz * ft;
-  const el = m.elAtFoot;
-  const right = [Math.cos(az), -Math.sin(az), 0];
-  const up = [-Math.sin(az) * Math.sin(el), -Math.cos(az) * Math.sin(el), Math.cos(el)];
-  // Plane image offset from disc centre, in body radii.
-  const cosLat = Math.cos(userPt[0] * Math.PI / 180);
-  const dE = (userPt[1] - footLon) * 111320 * cosLat;
-  const dN = (userPt[0] - footLat) * 111320;
-  const ox = -(dE * right[0] + dN * right[1]) / m.slant_m / R;
-  const oy = -(dE * up[0] + dN * up[1]) / m.slant_m / R;
-  // Crossing angle from the apparent sky velocity.
-  const eff = s.eff || s.a;
-  const tau = ((eff.track || 0) + (eff.track_rate || 0) * m.foot.dt_s) * Math.PI / 180;
-  const v = (s.a.gs || 0) * 0.514444;
-  const v3 = [v * Math.sin(tau), v * Math.cos(tau), (s.a.baro_rate || 0) * 0.00508];
-  const vx = v3[0] * right[0] + v3[1] * right[1] + v3[2] * right[2];
-  const vy = v3[0] * up[0] + v3[1] * up[1] + v3[2] * up[2];
+  const { ox, oy, vx, vy } = m.sky;
   const phi = Math.atan2(vy, vx);
-  // SVG y points down.
-  let px = ox * 100, py = -oy * 100;
-  const rr = Math.hypot(px, py);
-  if (rr > 118) { px *= 118 / rr; py *= 118 / rr; }   // keep visible near the rim
-  const deg = -phi * 180 / Math.PI;
+  // Silhouette sits at the chord's closest approach to the disc centre
+  // (units of R): C = O − (O·v̂)v̂, so |C| = missRad. Never clamped — if the
+  // pass is far off, the plane and chord honestly leave the view.
+  const vhx = Math.cos(phi), vhy = Math.sin(phi);
+  const dot = (ox * vhx + oy * vhy) / R;
+  const cxR = ox / R - dot * vhx, cyR = oy / R - dot * vhy;
+  const px = cxR * 100, py = -cyR * 100;              // SVG y points down
+  const missR = m.missRad / R;
+  const missDeg = m.missRad * 180 / Math.PI;
   const dims = TYPE_DIMS[(s.a.t || '').toUpperCase()] || DEFAULT_DIMS;
   const lenPx = dims[0] / m.slant_m / R * 100;
   const spanPx = dims[1] / m.slant_m / R * 100;
-  disk.plane.style.display = '';
-  disk.plane.setAttribute('transform',
-    `translate(${px.toFixed(1)} ${py.toFixed(1)}) rotate(${deg.toFixed(1)}) scale(${lenPx.toFixed(1)} ${spanPx.toFixed(1)})`);
-  const cx = Math.cos(-phi), cy = Math.sin(-phi);
-  disk.chord.style.display = '';
-  disk.chord.setAttribute('x1', (px - cx * 400).toFixed(0));
-  disk.chord.setAttribute('y1', (py - cy * 400).toFixed(0));
-  disk.chord.setAttribute('x2', (px + cx * 400).toFixed(0));
-  disk.chord.setAttribute('y2', (py + cy * 400).toFixed(0));
-  const missR = m.missRad / R;
-  const missDeg = m.missRad * 180 / Math.PI;
+  const inView = Math.hypot(px, py) <= 122;
+  if (inView) {
+    disk.plane.style.display = '';
+    disk.plane.setAttribute('transform',
+      `translate(${px.toFixed(1)} ${py.toFixed(1)}) rotate(${(-phi * 180 / Math.PI).toFixed(1)}) scale(${lenPx.toFixed(1)} ${spanPx.toFixed(1)})`);
+    const sx = vhx, sy = -vhy;
+    disk.chord.style.display = '';
+    disk.chord.setAttribute('x1', (px - sx * 400).toFixed(0));
+    disk.chord.setAttribute('y1', (py - sy * 400).toFixed(0));
+    disk.chord.setAttribute('x2', (px + sx * 400).toFixed(0));
+    disk.chord.setAttribute('y2', (py + sy * 400).toFixed(0));
+  } else {
+    disk.plane.style.display = 'none';
+    disk.chord.style.display = 'none';
+  }
+  // Direction from disc centre toward the pass, as an 8-way arrow.
+  const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘'];
+  const arrow = ARROWS[Math.round((((Math.atan2(cyR, cxR) * 180 / Math.PI) + 360) % 360) / 45) % 8];
+  const dur = transitDuration(s, m, R);
   disk.sub.innerHTML =
     `${s.a.t || 'plane'} · ${dims[0]} m @ ${(m.slant_m / 1000).toFixed(1)} km ≈ ${(lenPx / 100).toFixed(2)} R<br>` +
     (missR < 1
-      ? `🎯 on disc · miss ${missR.toFixed(2)} R (${missDeg.toFixed(2)}°)`
-      : `❌ off disc · miss ${missR.toFixed(2)} R (${missDeg.toFixed(2)}°)`);
+      ? `🎯 on disc · ${dur.toFixed(2)} s · miss ${missR.toFixed(2)} R`
+      : `❌ off disc ${arrow} · miss ${missR.toFixed(2)} R (${missDeg.toFixed(2)}°)`);
 }
 
 // ---- per-aircraft rendering ----
@@ -1079,12 +1117,7 @@ function tick() {
         const type = s.a.t || '';
         const dKm = (foot.distance_m / 1000).toFixed(foot.distance_m < 10000 ? 2 : 1);
 
-        let dur_s = null;
-        if (inDisc) {
-          const halfChord = Math.sqrt(R*R - missRad*missRad);
-          const v_ms = (s.a.gs || 250) * 0.514444;
-          dur_s = 2 * halfChord / (v_ms / slant_m);
-        }
+        const dur_s = transitDuration(s, m, R);
 
         if (s.row.isBest && s.row.lead) {
           // Best-match top row gets the expanded detail block.

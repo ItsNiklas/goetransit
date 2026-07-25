@@ -45,11 +45,16 @@ client — only needed if you regenerate the data files.
 - **Ground shift formula**: observer position = aircraft ground point −
   `(h − z_obs) · cot(elevation) · (sin A, cos A)`. Implemented in
   `TransitMath.shift()` / `observerFor()`.
-- **On-sky angular miss**: perpendicular distance from observer to ribbon
-  divided by slant range `alt / sin(elevation)`. See
-  `index.html::computeMiss()`.
-- **Chord-crossing duration**: `2·√(R² − miss²) · slant / gs_ms`, used both
-  in the static planner and the live sidebar.
+- **On-sky angular miss** (`index.html::computeMiss()`): project the ground
+  offset (foot→user) and the ground velocity into the sky frame at the body
+  (x → increasing azimuth, y → zenith; along-azimuth components foreshorten
+  by sin el). Image offset `O = −δ⊥/slant`, apparent velocity `V`; miss =
+  `|O × V̂|` (perpendicular distance from disc centre to the apparent path).
+  The old flat `d/slant` overestimated by up to `1/sin(el)`. The result is
+  shared via `m.sky` with the disc preview so text and drawing agree.
+- **Chord-crossing duration** (`transitDuration()`): `2·√(R² − miss²) ·
+  slant / |V_sky|`. The static planner instead derives its sky rate
+  numerically (already exact).
 - **Forward prediction** (`live_adsb.js::predict()`): coordinated-turn model
   with constant gs and constant `track_rate`. Reduces to straight line in
   the `ω → 0` limit.
@@ -84,11 +89,12 @@ frame, so miss/T-minus/preview update as you walk. Dragging the marker,
 
 The on-disc preview (`updateDiskViz()`, bottom-left card) draws the
 selected plane's silhouette on the body's disc at true relative scale
-(`TYPE_DIMS` length/span ÷ slant). Its offset-from-centre projects the
-user's ground offset perpendicular to the line of sight — including the
-`sin(el)` foreshortening of the along-azimuth component — so it is *more*
-exact than `computeMiss()`'s flat `d/slant`. Sky frame: x = increasing
-azimuth, y = zenith, 100 SVG px = 1 body radius.
+(`TYPE_DIMS` length/span ÷ slant). It consumes `computeMiss()`'s `m.sky`
+vectors directly — silhouette at the chord's closest approach `O − (O·v̂)v̂`
+(so its distance from centre *is* `missRad`), chord along `V̂`, never
+clamped: a far-off pass honestly leaves the view (caption keeps an 8-way
+arrow). Sky frame: x = increasing azimuth, y = zenith, 100 SVG px = 1 body
+radius.
 
 Plane triangles are **always** shown for every ADS-B return — independent
 of any filter. Past attempts to gate them caused flicker.
