@@ -1,16 +1,18 @@
-# goetransit — solar/lunar plane-transit planner near Göttingen
+# goetransit — solar/lunar plane-transit tools near Göttingen
 
-Two static viewers for photographing planes that cross the sun or moon disc:
+Two static viewers for photographing planes that cross the sun or moon disc,
+switchable via the nav pill at the top of each page:
 
-- **`index.html`** — static planner. Pick a date/time/FL/body, see where to
-  stand for a transit on the published LUXUX→WERRA airway (N850). Flat-earth
-  geometry, FL fan, manual observer-elevation slider.
-- **`live.html`** — live predictor. Polls `api.airplanes.live` every 6 s for
-  aircraft in the Göttingen bbox, extrapolates each plane's straight-line
-  trajectory up to ~10 min into the future and draws the ground "ribbon" of
-  observer positions for the chosen body, with a confidence band that grows
-  with track-rate/age/vertical-rate uncertainty. Draggable / GPS-aware "you
-  are here" marker, reach-radius filter, sorted upcoming-transits sidebar.
+- **`index.html`** — live predictor (the main tool). Polls
+  `api.airplanes.live` every 6 s for aircraft in the Göttingen bbox,
+  extrapolates each plane (coordinated-turn model) up to ~10 min into the
+  future and draws the ground "ribbon" of observer positions for the chosen
+  body, with a confidence band that grows with track-rate/age/vertical-rate
+  uncertainty. Draggable / GPS-aware "you are here" marker, reach-radius
+  filter, sorted upcoming-transits sidebar, per-plane debug readout.
+- **`planner.html`** — static what-if planner for the historical LUXUX→WERRA
+  airway. Pick a date/time/FL/body, see where to stand. Flat-earth geometry,
+  FL fan, manual observer-elevation slider.
 
 No backend. Pure browser HTML + JS. SunCalc + Leaflet via CDN.
 
@@ -39,16 +41,16 @@ The repo deploys itself via `.github/workflows/pages.yml` on every push to
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt          # only needed for fetch_*.py scripts
+pip install -r requirements.txt          # only needed for fetch_waypoints.py
 python -m http.server 8000
-# open http://localhost:8000/             (static planner)
-# open http://localhost:8000/live.html    (live predictor)
+# open http://localhost:8000/             (live predictor)
+# open http://localhost:8000/planner.html (static planner)
 ```
 
 ## Mobile
 
 Both viewers have a 44 px round drawer toggle (⚙ for controls, ≡ for the
-transit list on `live.html`) that appears below 700 px viewport width. The
+transit list on the live page) that appears below 700 px viewport width. The
 panels become bottom sheets you can dismiss by tapping the map. Geolocation
 ("📍 GPS") requires HTTPS — GitHub Pages provides it.
 
@@ -63,15 +65,13 @@ export OPENAIP_API_KEY=...                # or put `openaipKey` in credentials.j
 python fetch_waypoints.py
 ```
 
-The OpenSky tooling (`fetch_opensky.py`) is from earlier experimentation and
-no longer needed for either viewer.
-
 ## Layout
 
 | File | Purpose |
 |---|---|
-| `index.html` | Static LUXUX→WERRA planner. |
-| `live.html` | Live ADS-B transit predictor. |
+| `index.html` | Live ADS-B transit predictor (main page). |
+| `planner.html` | Static LUXUX→WERRA planner. |
+| `live.html` | Redirect stub for the old live-predictor URL. |
 | `transit_math.js` | Pure helpers (sun direction, ground-shift solver, haversine). |
 | `live_adsb.js` | airplanes.live poller + ribbon math + confidence sigma. |
 | `data/waypoints.geojson` | openAIP + X-Plane fixes (committed). |
@@ -83,6 +83,3 @@ no longer needed for either viewer.
 
 - ADS-B feed is `api.airplanes.live` because it sends `Access-Control-Allow-Origin: *`;
   `api.adsb.lol` does not (same data, just no CORS).
-- The straight-line extrapolation breaks on turning planes. The confidence band
-  uses `track_rate` to widen accordingly, but a curved-prediction model would
-  be a nice future improvement.

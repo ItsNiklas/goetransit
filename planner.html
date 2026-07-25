@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Göttingen plane-transit planner</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    /* Page switcher, shared look with index.html */
+    .appnav {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+      z-index: 1100; display: flex; gap: 2px; padding: 3px;
+      background: #fffd; border-radius: 8px; box-shadow: 0 1px 6px #0004;
+      font: 13px/1 system-ui, sans-serif;
+    }
+    .appnav a { padding: 7px 12px; border-radius: 6px; text-decoration: none; color: #345; }
+    .appnav a.active { background: #345; color: #fff; }
+    .legend {
+      background: #fffe; padding: 6px 10px; font: 12px/1.3 system-ui, sans-serif;
+      border-radius: 4px; box-shadow: 0 1px 4px #0003;
+    }
+    .legend b { display: block; margin-bottom: 4px; }
+    .swatch { display: inline-block; width: 10px; height: 10px; margin-right: 4px;
+              border-radius: 50%; vertical-align: middle; }
+    .panel {
+      background: #fffd; padding: 10px 12px; font: 12px/1.4 system-ui, sans-serif;
+      border-radius: 6px; box-shadow: 0 1px 6px #0004; min-width: 250px;
+    }
+    .panel h3 { margin: 0 0 6px; font-size: 13px; }
+    .panel label { display: block; margin: 4px 0 2px; color: #444; }
+    .panel input[type=range] { width: 100%; }
+    .panel input[type=date] { width: 100%; box-sizing: border-box; }
+    .panel .row { display: flex; gap: 6px; align-items: center; }
+    .panel .row > * { flex: 1; }
+    .panel .stats { margin-top: 8px; padding-top: 6px; border-top: 1px solid #ddd;
+                    font-variant-numeric: tabular-nums; }
+    .panel .stat-row { display: flex; justify-content: space-between; }
+    .panel .stat-row span:first-child { color: #666; }
+    .panel .badge { display: inline-block; padding: 1px 6px; border-radius: 3px;
+                    background: #fc8; color: #642; font-size: 11px; margin-left: 6px; }
+    .panel .badge.warn { background: #fc8; }
+    .panel .badge.bad  { background: #f99; color: #600; }
+    .panel button { padding: 6px 10px; min-height: 32px; }
+    .panel { font-size: 13px; max-height: calc(100vh - 30px); overflow-y: auto; }
+    .panel input[type=range] { height: 28px; }
+    /* Mobile drawer toggle */
+    .drawer-toggle {
+      position: absolute; top: 10px; left: 10px; z-index: 1100; display: none;
+      width: 44px; height: 44px; border-radius: 22px; border: none;
+      background: #fffd; box-shadow: 0 2px 6px #0004; cursor: pointer;
+      font: 20px/1 system-ui, sans-serif; padding: 0;
+    }
+    @media (max-width: 700px) {
+      .drawer-toggle { display: block; }
+      .leaflet-control-container .leaflet-top.leaflet-left { top: 64px; }
+      .panel {
+        position: fixed; left: 10px; right: 10px; bottom: 10px; top: auto;
+        max-height: 60vh; max-width: none; min-width: 0;
+        display: none;
+      }
+      .panel.open { display: block; }
+      .legend { display: none; }
+    }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<nav class="appnav">
+  <a href="index.html">✈ Live</a>
+  <a href="planner.html" class="active">🗺 Planner</a>
+</nav>
+<button id="toggle-panel" class="drawer-toggle" aria-label="toggle controls">⚙</button>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/suncalc@1.9.0/suncalc.js"></script>
+<script src="transit_math.js"></script>
+<script>
+const { bodyDir, shift, offsetLL, flToMeters } = TransitMath;
+const GOE = [51.5413, 9.9158];
+const HIGHLIGHT = new Set(['LUXUX', 'WERRA']);
+const FAN_FLS = [280, 300, 320, 340, 360];
+
+const map = L.map('map', { center: GOE, zoom: 10 });
+L.control.scale({ imperial: false }).addTo(map);
+
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+  maxZoom: 19, attribution: '© OpenStreetMap, © CartoDB'
+}).addTo(map);
+
+const wpStyle = {
+  'navaid':         { color: '#c33', fillColor: '#f66', radius: 6 },
+  'reporting-point':{ color: '#36c', fillColor: '#6af', radius: 4 },
+  'enroute-fix':    { color: '#693', fillColor: '#9c6', radius: 4 },
+};
+const HIGHLIGHT_STYLE = { color: '#a0f', fillColor: '#d6f', radius: 9, weight: 2 };
+
+async function loadJSON(path, fallback) {
+  try {
+    const r = await fetch(path);
+    if (!r.ok) throw new Error(r.status);
+    return await r.json();
+  } catch (e) {
+    console.warn(`could not load ${path}:`, e.message, '— using fallback');
+    return fallback;
+  }
+}
+
+// ---- main ----
+
+(async () => {
+  const [waypoints, airways] = await Promise.all([
+    loadJSON('data/waypoints.geojson', { type: 'FeatureCollection', features: [] }),
+    loadJSON('data/airways.geojson', { type: 'FeatureCollection', features: [] }),
+  ]);
+
+  // Find LUXUX and WERRA in waypoints; fall back to hardcoded coords if missing.
+  function findWP(ident, fallback) {
+    const f = waypoints.features.find(x => x.properties.ident === ident);
+    return f ? f.geometry.coordinates : fallback;
+  }
+  const L_ll = findWP('LUXUX', [9.764619, 51.631547]);
+  const W_ll = findWP('WERRA', [9.734122, 51.470008]);
+
+  const airwayLayer = L.geoJSON(airways, {
+    style: { color: '#06c', weight: 2, opacity: 0.35 },
+    onEachFeature: (f, l) => l.bindPopup(`<b>${f.properties.airway}</b><br>${f.properties.from} → ${f.properties.to}`)
+  }).addTo(map);
+
+  const wpLayer = L.geoJSON(waypoints, {
+    pointToLayer: (f, latlng) => {
+      const ident = f.properties.ident;
+      const base = wpStyle[f.properties.kind] || { color: '#666', fillColor: '#aaa', radius: 3 };
+      const s = HIGHLIGHT.has(ident) ? HIGHLIGHT_STYLE : base;
+      return L.circleMarker(latlng, { ...s, weight: s.weight ?? 1, fillOpacity: 0.9 });
+    },
+    onEachFeature: (f, l) => {
+      const p = f.properties;
+      l.bindPopup(`<b>${p.ident || '(unnamed)'}</b><br>${p.name || ''}<br><i>${p.kind} · ${p.type}</i>`);
+      if (HIGHLIGHT.has(p.ident)) l.bindTooltip(p.ident, { permanent: true, direction: 'right', offset: [8, 0] });
+    }
+  }).addTo(map);
+
+  L.marker(GOE, { title: 'Göttingen' }).addTo(map).bindPopup('Göttingen');
+
+  // ---- transit layers ----
+  const transitGroup = L.layerGroup().addTo(map);
+
+  L.control.layers(
+    null,
+    { 'Transit lines': transitGroup, 'Airways': airwayLayer, 'Waypoints': wpLayer },
+    { collapsed: false }
+  ).addTo(map);
+
+  // ---- controls panel ----
+  const ControlsPanel = L.Control.extend({ options: { position: 'topleft' } });
+  ControlsPanel.prototype.onAdd = function () {
+    const div = L.DomUtil.create('div', 'panel');
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    const hh = today.getHours();
+    const mi = today.getMinutes();
+    div.innerHTML = `
+      <h3>Static planner — LUXUX→WERRA airway</h3>
+      <label>Date</label>
+      <input type="date" id="ctl-date" value="${yyyy}-${mm}-${dd}">
+      <label>Time <span id="ctl-time-label">${String(hh).padStart(2,'0')}:${String(mi).padStart(2,'0')}</span></label>
+      <input type="range" id="ctl-time" min="0" max="1439" step="1" value="${hh*60 + mi}">
+      <div class="row">
+        <button id="ctl-prev">‹ 1 min</button>
+        <button id="ctl-play">▶ play</button>
+        <button id="ctl-next">1 min ›</button>
+      </div>
+      <label>FL <span id="ctl-fl-label">320</span></label>
+      <input type="range" id="ctl-fl" min="280" max="400" step="10" value="320">
+      <label>Observer elev. <span id="ctl-elev-label">200</span> m
+        <span id="ctl-elev-src" style="color:#888; font-size:11px"></span></label>
+      <input type="range" id="ctl-elev" min="0" max="1200" step="10" value="200">
+      <div class="row">
+        <button id="ctl-pick" title="Click on the map to set observer position and auto-fetch elevation">⌖ pick on map</button>
+        <button id="ctl-clear-pick" title="Clear observer marker, use slider value">⨯ clear</button>
+      </div>
+      <label>Body</label>
+      <div class="row">
+        <label><input type="radio" name="body" value="sun" checked> sun</label>
+        <label><input type="radio" name="body" value="moon"> moon</label>
+      </div>
+      <div class="stats" id="ctl-stats"></div>
+    `;
+    L.DomEvent.disableClickPropagation(div);
+    L.DomEvent.disableScrollPropagation(div);
+    return div;
+  };
+  new ControlsPanel().addTo(map);
+
+  const $ = id => document.getElementById(id);
+  const els = {
+    date: $('ctl-date'), time: $('ctl-time'), timeLabel: $('ctl-time-label'),
+    fl: $('ctl-fl'), flLabel: $('ctl-fl-label'),
+    elev: $('ctl-elev'), elevLabel: $('ctl-elev-label'), elevSrc: $('ctl-elev-src'),
+    pick: $('ctl-pick'), clearPick: $('ctl-clear-pick'),
+    stats: $('ctl-stats'),
+    prev: $('ctl-prev'), next: $('ctl-next'), play: $('ctl-play'),
+  };
+  let observerMarker = null;     // L.marker if user picked a point
+  let pickMode = false;
+
+  function getBody() {
+    return document.querySelector('input[name=body]:checked').value;
+  }
+
+  function currentTime() {
+    const [Y, M, D] = els.date.value.split('-').map(Number);
+    const mins = parseInt(els.time.value, 10);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return new Date(Y, M - 1, D, h, m, 0);
+  }
+
+  // re-rendered objects, kept around so we can remove them on each redraw
+  let fanLayers = [];
+  let selLayer = null;
+  let arrowLayer = null;
+
+  function clearTransit() {
+    fanLayers.forEach(l => transitGroup.removeLayer(l));
+    fanLayers = [];
+    if (selLayer) { transitGroup.removeLayer(selLayer); selLayer = null; }
+    if (arrowLayer) { transitGroup.removeLayer(arrowLayer); arrowLayer = null; }
+  }
+
+  // Flat-elevation 2-point transit line (observer assumed at z_obs).
+  function transitLine(L_ll, W_ll, dh_m, A, e) {
+    const { dE, dN } = shift(dh_m, A, e);
+    const a = offsetLL(L_ll, dE, dN);
+    const b = offsetLL(W_ll, dE, dN);
+    return [[a[1], a[0]], [b[1], b[0]]];
+  }
+
+  // Angular radius of the body in radians.
+  // Sun: angular diameter 31.97' (mean). Moon: 31.0' (mean; varies 29.4'–33.5').
+  function bodyAngularRadius(body) {
+    return body === 'moon' ? (15.5/60)*Math.PI/180 : (16.0/60)*Math.PI/180;
+  }
+
+  // For a chosen observer position + FL + body direction, find the point on
+  // the LUXUX→WERRA airway that comes closest to the body center on the
+  // observer's sky, and estimate the transit chord-crossing duration if any
+  // plane on the airway clips the disc.
+  function airwayMissAndDuration(obsLat, obsLon, hPlane_m, zObs_m, body_A, body_e, body) {
+    const cosLat = Math.cos(obsLat * Math.PI / 180);
+    // Direction vector LUXUX→WERRA in local-ENU metres (used for plane velocity).
+    const dxAW = (W_ll[0] - L_ll[0]) * cosLat * 111320;
+    const dyAW = (W_ll[1] - L_ll[1]) * 111320;
+    const lenAW = Math.hypot(dxAW, dyAW);
+
+    function angAt(s) {
+      const lonA = (1 - s) * L_ll[0] + s * W_ll[0];
+      const latA = (1 - s) * L_ll[1] + s * W_ll[1];
+      const dE = (lonA - obsLon) * cosLat * 111320;
+      const dN = (latA - obsLat) * 111320;
+      const dU = hPlane_m - zObs_m;
+      const horiz = Math.hypot(dE, dN);
+      const slant = Math.hypot(dE, dN, dU);
+      const A = Math.atan2(dE, dN);                 // north-clockwise
+      const elv = Math.atan2(dU, horiz);
+      return { A, e: elv, slant };
+    }
+
+    // Sample the airway and find the s that minimises angular distance to the body.
+    const N = 400;
+    let bestS = 0, bestD = Math.PI, bestSlant = 0;
+    for (let i = 0; i <= N; i++) {
+      const s = i / N;
+      const p = angAt(s);
+      const cosD = Math.sin(p.e) * Math.sin(body_e)
+                 + Math.cos(p.e) * Math.cos(body_e) * Math.cos(p.A - body_A);
+      const d = Math.acos(Math.max(-1, Math.min(1, cosD)));
+      if (d < bestD) { bestD = d; bestS = s; bestSlant = p.slant; }
+    }
+
+    // Numerically estimate the plane's sky-velocity (rad/s) at the closest
+    // approach by stepping ds either side and assuming a typical TAS.
+    const TAS_ms = 250;
+    const ds = 0.005;
+    const sA = Math.max(0, bestS - ds), sB = Math.min(1, bestS + ds);
+    const pa = angAt(sA), pb = angAt(sB);
+    const cosDS = Math.sin(pa.e)*Math.sin(pb.e)
+                + Math.cos(pa.e)*Math.cos(pb.e)*Math.cos(pa.A - pb.A);
+    const angStep = Math.acos(Math.max(-1, Math.min(1, cosDS)));
+    const spaceStep_m = Math.abs(sB - sA) * lenAW;
+    const dt_traverse = spaceStep_m / TAS_ms;
+    const omega_rad_s = dt_traverse > 0 ? angStep / dt_traverse : 0;
+
+    const R = bodyAngularRadius(body);
+    let duration_s = null;
+    if (bestD < R && omega_rad_s > 0) {
+      const halfChord = Math.sqrt(R * R - bestD * bestD);
+      duration_s = 2 * halfChord / omega_rad_s;
+    }
+
+    return {
+      miss_rad: bestD,
+      miss_arcmin: bestD * 180 / Math.PI * 60,
+      disc_ratio: bestD / R,           // > 1.0 ⇒ misses the disc entirely
+      slant_m: bestSlant,
+      s_min: bestS,
+      omega_rad_s,
+      duration_s,
+    };
+  }
+
+  function redraw() {
+    const t = currentTime();
+    const mins = parseInt(els.time.value, 10);
+    els.timeLabel.textContent = `${String(Math.floor(mins/60)).padStart(2,'0')}:${String(mins%60).padStart(2,'0')}`;
+    const selFL = parseInt(els.fl.value, 10);
+    els.flLabel.textContent = String(selFL);
+    const body = getBody();
+    const midLat = (L_ll[1] + W_ll[1]) / 2;
+    const midLon = (L_ll[0] + W_ll[0]) / 2;
+    const { A, e } = bodyDir(t, body, midLat, midLon);
+
+    clearTransit();
+
+    const azDeg = (A * 180/Math.PI).toFixed(1);
+    const elDeg = (e * 180/Math.PI).toFixed(2);
+    const belowHorizon = e <= 0.02;          // < ~1.1° — clip extreme cases
+
+    let statsHTML = `
+      <div class="stat-row"><span>${body} az</span><span>${azDeg}°</span></div>
+      <div class="stat-row"><span>${body} el</span><span>${elDeg}°${e < 0.2 && !belowHorizon ? ' <span class="badge warn">low</span>' : ''}${belowHorizon ? ' <span class="badge bad">below horizon</span>' : ''}</span></div>
+    `;
+
+    const zObs = parseInt(els.elev.value, 10);
+    els.elevLabel.textContent = String(zObs);
+
+    if (!belowHorizon) {
+      // Fan
+      FAN_FLS.forEach(fl => {
+        const dh = flToMeters(fl) - zObs;
+        const line = transitLine(L_ll, W_ll, dh, A, e);
+        const p = L.polyline(line, { color: '#06f', weight: 2, opacity: 0.25 });
+        p.bindTooltip(`FL${fl}`, { sticky: true });
+        fanLayers.push(p.addTo(transitGroup));
+      });
+      // Selected FL
+      const hSel = flToMeters(selFL);
+      const dhSel = hSel - zObs;
+      const lineSel = transitLine(L_ll, W_ll, dhSel, A, e);
+      selLayer = L.polyline(lineSel, { color: '#f70', weight: 4, opacity: 0.9 })
+        .bindTooltip(`FL${selFL} transit line (obs @ ${zObs} m)`,
+                     { permanent: true, direction: 'top' })
+        .addTo(transitGroup);
+
+      // Body azimuth arrow from midpoint of selected line (5 km long)
+      const mid = lineSel[Math.floor(lineSel.length / 2)];
+      const midSel = [mid[0], mid[1]];
+      const armM = 5000;
+      const armEnd = offsetLL([midSel[1], midSel[0]], armM*Math.sin(A), armM*Math.cos(A));
+      arrowLayer = L.polyline([midSel, [armEnd[1], armEnd[0]]],
+        { color: body === 'sun' ? '#fa0' : '#ccd', weight: 3, opacity: 0.85, dashArray: '6,4' })
+        .bindTooltip(`${body} ${azDeg}° / ${elDeg}°`, { sticky: true })
+        .addTo(transitGroup);
+
+      // Extra stats
+      const cotE = 1 / Math.tan(e);
+      const shiftKm = (dhSel * cotE / 1000).toFixed(2);
+      const flStep_m = flToMeters(350) - flToMeters(300);
+      const flSensKm = (flStep_m * cotE / 1000).toFixed(2);
+      const slant_m = dhSel / Math.sin(e);
+      // transit window: sun disc ~0.0093 rad, plane TAS ~250 m/s perpendicular
+      const tsec = (0.0093 * slant_m / 250).toFixed(2);
+      const tolM = Math.round(0.0093 * slant_m);
+      const terrainErrM = Math.round(zObs * cotE);
+      statsHTML += `
+        <div class="stat-row"><span>shift @FL${selFL}</span><span>${shiftKm} km</span></div>
+        <div class="stat-row"><span>Δ FL300→350</span><span>${flSensKm} km</span></div>
+        <div class="stat-row"><span>terrain corr.</span><span>${terrainErrM} m</span></div>
+        <div class="stat-row"><span>slant range</span><span>${(slant_m/1000).toFixed(1)} km</span></div>
+        <div class="stat-row"><span>transit window</span><span>${tsec} s</span></div>
+        <div class="stat-row"><span>position tol.</span><span>±${tolM} m</span></div>
+      `;
+
+      // From the actual observer location (if picked): how far does the
+      // LUXUX→WERRA airway come from the body centre at this instant?
+      if (observerMarker) {
+        const obs = observerMarker.getLatLng();
+        const r = airwayMissAndDuration(obs.lat, obs.lng, hSel, zObs, A, e, body);
+        const bodyR_arcmin = bodyAngularRadius(body) * 180/Math.PI * 60;
+        const inDisc = r.disc_ratio < 1;
+        const missText = `${r.miss_arcmin.toFixed(1)}' (${r.disc_ratio.toFixed(2)} R)`
+          + (inDisc ? ' <span class="badge">on disc</span>' : '');
+        const durText = r.duration_s != null
+          ? `${r.duration_s.toFixed(2)} s`
+          : `—  <span style="color:#a00">misses by ${(r.miss_arcmin - bodyR_arcmin).toFixed(1)}'</span>`;
+        statsHTML += `
+          <div class="stat-row" style="margin-top:4px"><span style="font-weight:600">from your spot</span><span></span></div>
+          <div class="stat-row"><span>miss from centre</span><span>${missText}</span></div>
+          <div class="stat-row"><span>transit duration</span><span>${durText}</span></div>
+        `;
+      } else {
+        statsHTML += `
+          <div class="stat-row" style="color:#888"><span>⌖ pick your spot for miss-distance / duration</span></div>
+        `;
+      }
+    }
+    els.stats.innerHTML = statsHTML;
+  }
+
+  // Control wiring
+  ['change', 'input'].forEach(ev => {
+    els.date.addEventListener(ev, redraw);
+    els.time.addEventListener(ev, redraw);
+    els.fl.addEventListener(ev, redraw);
+    els.elev.addEventListener(ev, () => {
+      // manual edit → forget any "picked" source label
+      if (els.elevSrc.dataset.source !== 'pick') els.elevSrc.textContent = '';
+      els.elevSrc.dataset.source = '';
+      redraw();
+    });
+  });
+  document.querySelectorAll('input[name=body]').forEach(r => r.addEventListener('change', redraw));
+
+  // ---- pick observer position on map (marker only; elevation = slider) ----
+  function setObserverMarker(latlng) {
+    if (observerMarker) map.removeLayer(observerMarker);
+    observerMarker = L.marker(latlng, { title: 'observer' })
+      .addTo(map)
+      .bindPopup(`observer<br>${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}<br>elev (slider) ${els.elev.value} m`);
+    els.elevSrc.textContent = `(at ${latlng.lat.toFixed(3)}, ${latlng.lng.toFixed(3)})`;
+    els.elevSrc.dataset.source = 'pick';
+  }
+
+  els.pick.addEventListener('click', () => {
+    pickMode = !pickMode;
+    els.pick.textContent = pickMode ? '⌖ click map…' : '⌖ pick on map';
+    map.getContainer().style.cursor = pickMode ? 'crosshair' : '';
+  });
+  els.clearPick.addEventListener('click', () => {
+    if (observerMarker) { map.removeLayer(observerMarker); observerMarker = null; }
+    els.elevSrc.textContent = '';
+    els.elevSrc.dataset.source = '';
+    redraw();
+  });
+  map.on('click', (ev) => {
+    if (!pickMode) return;
+    pickMode = false;
+    els.pick.textContent = '⌖ pick on map';
+    map.getContainer().style.cursor = '';
+    setObserverMarker(ev.latlng);
+    redraw();
+  });
+  els.prev.addEventListener('click', () => { els.time.value = Math.max(0, +els.time.value - 1); redraw(); });
+  els.next.addEventListener('click', () => { els.time.value = Math.min(1439, +els.time.value + 1); redraw(); });
+  let playTimer = null;
+  els.play.addEventListener('click', () => {
+    if (playTimer) {
+      clearInterval(playTimer); playTimer = null; els.play.textContent = '▶ play';
+    } else {
+      els.play.textContent = '⏸ pause';
+      playTimer = setInterval(() => {
+        const v = +els.time.value;
+        els.time.value = (v + 5) % 1440;       // +5 min per tick
+        redraw();
+      }, 100);
+    }
+  });
+
+  // ---- legend ----
+  const legend = L.control({ position: 'bottomright' });
+  legend.onAdd = () => {
+    const div = L.DomUtil.create('div', 'legend');
+    div.innerHTML = `
+      <b>Layers</b>
+      <span class="swatch" style="background:#f70"></span>transit line (sel. FL)<br>
+      <span class="swatch" style="background:#06f;opacity:0.35"></span>FL fan
+      <span class="swatch" style="background:#fa0"></span>sun arrow<br>
+      <span class="swatch" style="background:#06c;opacity:0.5"></span>airway segment<br>
+      <span class="swatch" style="background:#f66"></span>navaid
+      <span class="swatch" style="background:#6af"></span>reporting pt
+      <span class="swatch" style="background:#9c6"></span>enroute fix
+      <span class="swatch" style="background:#d6f;border:1px solid #a0f"></span>highlight
+    `;
+    return div;
+  };
+  legend.addTo(map);
+
+  redraw();
+
+  // Mobile drawer toggle
+  const panelEl = document.querySelector('.leaflet-control-container .panel') || document.querySelector('.panel');
+  const tBtn = document.getElementById('toggle-panel');
+  if (tBtn && panelEl) {
+    tBtn.addEventListener('click', () => panelEl.classList.toggle('open'));
+    map.on('click', () => {
+      if (window.matchMedia('(max-width: 700px)').matches) panelEl.classList.remove('open');
+    });
+  }
+})();
+</script>
+</body>
+</html>

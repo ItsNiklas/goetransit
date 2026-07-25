@@ -10,8 +10,10 @@ deployed to GitHub Pages via the workflow in `.github/workflows/pages.yml`.
 ## Architecture
 
 ```
-index.html       Static LUXUX→WERRA airway planner (date/time/FL slider).
-live.html        Live ADS-B transit predictor (polls api.airplanes.live).
+index.html       Live ADS-B transit predictor (polls api.airplanes.live).
+                 This is the main page.
+planner.html     Static LUXUX→WERRA airway planner (date/time/FL slider).
+live.html        Redirect stub → index.html (the predictor's old URL).
 transit_math.js  Shared helpers exposed as window.TransitMath.
 live_adsb.js     ADS-B poller + ribbon math, exposed as window.LiveADSB.
 data/
@@ -21,12 +23,12 @@ data/
                      Committed.
 fetch_waypoints.py   Regenerates the two GeoJSON files from openAIP + the
                      der-On/X-Plane-Flight-Planner GitHub mirror.
-fetch_opensky.py     Legacy from the heatmap experiment; not used by either
-                     viewer now. Safe to leave in the repo.
 ```
 
-No bundler, no backend, no build step. Open `index.html` / `live.html` via
-`python -m http.server 8000` for development.
+Both pages carry a `.appnav` pill (top centre) to switch between them.
+
+No bundler, no backend, no build step. Open `index.html` / `planner.html`
+via `python -m http.server 8000` for development.
 
 `credentials.json` (in `.gitignore`) holds the openAIP key and OpenSky OAuth
 client — only needed if you regenerate the data files.
@@ -38,14 +40,14 @@ client — only needed if you regenerate the data files.
   for ground distances where it costs nothing extra.
 - **Azimuth**: north-clockwise (radians). SunCalc returns south-clockwise;
   `TransitMath.bodyDir()` adds π and wraps.
-- **Body angular radii** (`live.html` `BODY_R_RAD`): sun 16.0′, moon 15.5′
+- **Body angular radii** (`index.html` `BODY_R_RAD`): sun 16.0′, moon 15.5′
   (mean; lunar distance varies). Anything < 1 R is "on disc".
 - **Ground shift formula**: observer position = aircraft ground point −
   `(h − z_obs) · cot(elevation) · (sin A, cos A)`. Implemented in
   `TransitMath.shift()` / `observerFor()`.
 - **On-sky angular miss**: perpendicular distance from observer to ribbon
   divided by slant range `alt / sin(elevation)`. See
-  `live.html::computeMiss()`.
+  `index.html::computeMiss()`.
 - **Chord-crossing duration**: `2·√(R² − miss²) · slant / gs_ms`, used both
   in the static planner and the live sidebar.
 - **Forward prediction** (`live_adsb.js::predict()`): coordinated-turn model
@@ -59,18 +61,16 @@ user expects this rigour.
 ## Live-page invariants
 
 There is **one source of truth** for whether a plane is currently a transit
-candidate: `live.html::isActiveNow(s, userPt, reachM)`. It returns the
-`computeMiss()` result or `null`. The sidebar list, the ribbon layers on
-the map, and the watch banner all consume it. Do not duplicate the logic.
+candidate: `index.html::isActiveNow(s, userPt, reachM)`. It returns the
+`computeMiss()` result or `null`. The sidebar list and the ribbon layers on
+the map both consume it. Do not duplicate the logic.
 
 `tick()` runs every animation frame and is the single sync point:
 - dead-reckons each plane (curve-aware) and rotates its triangle icon,
 - lerps every plane's `displayed.ribbon` toward `target.ribbon + (drLat,drLon)`,
 - calls `isActiveNow()` once per plane,
 - on transition out → hides the sidebar row and clears the ribbon layers,
-- on transition in → unhides the row (layers are seeded by the next poll),
-- updates the watch banner with the active candidate having the smallest miss,
-- fires the audio chirp once per hex (90 s cooldown).
+- on transition in → unhides the row (layers are seeded by the next poll).
 
 `render()` runs per ADS-B poll (every 6 s). It is responsible for the heavy
 math: `buildTarget()` → ribbon shape via `LiveADSB.ribbon()` → SunCalc per
@@ -124,7 +124,7 @@ Capped at 5 km so a misbehaving turn doesn't paint the entire map.
 - SunCalc's azimuth needs the +π conversion described above.
 - `L.polygon([[NaN,NaN], ...])` throws; sanity-check every ribbon/band
   vertex before constructing layers.
-- The MIN_DT_S threshold lives in **one** const at the top of `live.html`.
+- The MIN_DT_S threshold lives in **one** const at the top of `index.html`.
   Anything else duplicating that value should be eliminated.
 
 ## Build / deploy

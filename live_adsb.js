@@ -111,31 +111,6 @@
     return best;
   }
 
-  // Interpolate "now" position along ribbon steps using elapsed wall-clock.
-  function nowTarget(steps, now_ms, t0_ms) {
-    if (!steps.length) return null;
-    const dt = (now_ms - t0_ms) / 1000;
-    if (dt <= steps[0].dt_s) return { ...steps[0], dt_real: dt };
-    if (dt >= steps[steps.length - 1].dt_s) return { ...steps[steps.length - 1], dt_real: dt };
-    for (let i = 0; i < steps.length - 1; i++) {
-      const a = steps[i], b = steps[i + 1];
-      if (dt >= a.dt_s && dt <= b.dt_s) {
-        const f = (dt - a.dt_s) / (b.dt_s - a.dt_s);
-        return {
-          dt_s: dt, dt_real: dt,
-          lat: a.lat + (b.lat - a.lat) * f,
-          lon: a.lon + (b.lon - a.lon) * f,
-          alt_m: a.alt_m + (b.alt_m - a.alt_m) * f,
-          obs: [
-            a.obs[0] + (b.obs[0] - a.obs[0]) * f,
-            a.obs[1] + (b.obs[1] - a.obs[1]) * f,
-          ],
-        };
-      }
-    }
-    return null;
-  }
-
   function hexColor(hex) {
     let h = 0;
     for (let i = 0; i < hex.length; i++) h = (h * 31 + hex.charCodeAt(i)) >>> 0;
@@ -161,6 +136,6 @@
   }
 
   window.LiveADSB = {
-    pollAdsb, passes, predict, ribbon, nowTarget, hexColor, minDist, sigmaPerp,
+    pollAdsb, passes, predict, ribbon, hexColor, minDist, sigmaPerp,
   };
 })();
