@@ -92,7 +92,6 @@
     .disk-card .head { display: flex; justify-content: space-between; gap: 6px; }
     .disk-card svg { display: block; width: 100%; height: auto; margin: 4px 0 2px; }
     .disk-card .sub { color: #555; font-variant-numeric: tabular-nums; }
-    @media (max-width: 700px) { .disk-card { width: 150px; bottom: 64px; } }
 
 
     /* Mobile drawer toggles — visible only on narrow screens. */
@@ -108,24 +107,28 @@
 
     @media (max-width: 700px) {
       .drawer-toggle { display: block; }
-      /* Panel becomes a bottom sheet */
+      /* Panel becomes a bottom sheet, hidden until ⚙ is tapped. */
       .leaflet-control-container .leaflet-top.leaflet-left { top: 64px; }
       .panel {
         position: fixed; left: 10px; right: 10px; bottom: 10px; top: auto;
         max-height: 60vh; max-width: none; min-width: 0;
+        display: none;
       }
+      .panel.open { display: block; }
       /* Hide the Leaflet control wrapper around our panel so it doesn't double-position */
       .leaflet-control { margin: 0 !important; }
-      /* Sidebar becomes a bottom sheet on the opposite side */
+      /* Sidebar becomes an always-on mini card (top 3 approaches) along the
+         bottom edge. When the disc preview is open (body.disk-open) it
+         yields the bottom-left corner so the two never overlap. */
       .sidebar {
-        left: 10px; right: 10px; top: auto; bottom: 10px; width: auto;
-        max-height: 50vh;
+        left: 8px; right: 8px; top: auto; bottom: 24px; width: auto;
+        max-height: 220px; padding: 6px 8px; z-index: 900;
       }
-      /* Hide both by default on mobile; toggles show them. */
-      .panel { display: none; }
-      .sidebar { display: none; }
-      .panel.open { display: block; }
-      .sidebar.open { display: block; }
+      body.disk-open .sidebar { left: 168px; }
+      .sidebar.collapsed { display: none; }
+      .sidebar h3 { font-size: 12px; margin: 0 0 4px; }
+      .sidebar .ac-row:nth-of-type(n+4) { display: none !important; }
+      .disk-card { width: 148px; left: 8px; bottom: 24px; padding: 6px 8px; z-index: 900; }
       /* Hide the legend on mobile (low information density) */
       .legend { display: none; }
     }
@@ -672,9 +675,14 @@ const disk = {
 // Sky frame: x → increasing azimuth ("right" when facing the body),
 // y → zenith. 100 SVG px = 1 body radius.
 function updateDiskViz(s, userPt) {
-  if (!s || !s.a) { disk.card.style.display = 'none'; return; }
+  if (!s || !s.a) {
+    disk.card.style.display = 'none';
+    document.body.classList.remove('disk-open');
+    return;
+  }
   const body = getBody();
   disk.card.style.display = '';
+  document.body.classList.add('disk-open');
   disk.title.textContent = body === 'sun' ? '☀️ disc preview' : '🌙 disc preview';
   disk.body.setAttribute('fill', body === 'sun' ? 'url(#grad-sun)' : 'url(#grad-moon)');
   disk.cs.textContent = s.callsign;
@@ -1245,18 +1253,14 @@ setInterval(pollOnce, 6000);
   tPanel.addEventListener('click', () => {
     if (!panelEl) return;
     panelEl.classList.toggle('open');
-    // Closing one closes the other to keep map visible.
-    if (panelEl.classList.contains('open')) sideEl.classList.remove('open');
   });
-  tSide.addEventListener('click', () => {
-    sideEl.classList.toggle('open');
-    if (sideEl.classList.contains('open') && panelEl) panelEl.classList.remove('open');
-  });
-  // Tap on the map closes any open drawer (mobile only).
+  // ≡ collapses/expands the always-on mini transit list.
+  tSide.addEventListener('click', () => sideEl.classList.toggle('collapsed'));
+  // Tap on the map closes the settings sheet (mobile only); the mini list
+  // and disc preview stay.
   map.on('click', () => {
     if (!isMobile()) return;
     if (panelEl) panelEl.classList.remove('open');
-    sideEl.classList.remove('open');
   });
 })();
 
