@@ -96,8 +96,10 @@ clamped: a far-off pass honestly leaves the view (caption keeps an 8-way
 arrow). Sky frame: x = increasing azimuth, y = zenith, 100 SVG px = 1 body
 radius.
 
-Plane triangles are **always** shown for every ADS-B return — independent
-of any filter. Past attempts to gate them caused flicker.
+Plane icons are **always** shown for every ADS-B return — independent of
+any filter. Past attempts to gate them caused flicker. Icons are FR24-style
+per-class silhouettes (`PLANE_SHAPES` + `typeCategory()`, unit box, nose
++x); the disc preview injects the same markup for its shadow.
 
 ## Smoothing rules (`effectiveState()`)
 
