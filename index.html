@@ -508,20 +508,23 @@ const BODY_R_RAD = { sun: (16.0/60)*Math.PI/180, moon: (15.5/60)*Math.PI/180 };
 
 // Single threshold that decides whether a plane counts as "upcoming". The
 // same value drives the sidebar list and the map ribbons — see
-// isActiveNow() below.
-const MIN_DT_S = 5;
+// isActiveNow() below. A plane stays active from the moment its transit
+// enters the window until PASS_GRACE_S *after* the pass (foot.dt_raw goes
+// negative once the transit point is behind the plane), so it doesn't
+// vanish at T-0 while you're shooting.
+const PASS_GRACE_S = 20;
 
 // One source of truth: a plane is "active" iff its dead-reckoned target
-// ribbon is reachable, finite, and its orthogonal foot is at least
-// MIN_DT_S seconds in the future. Returns the computeMiss() result so
-// callers can read miss/foot without re-running the math, or null.
+// ribbon is reachable, finite, and its transit is no more than
+// PASS_GRACE_S in the past. Returns the computeMiss() result so callers
+// can read miss/foot without re-running the math, or null.
 function isActiveNow(s, userPt, reachM) {
   if (!s.target || !s.displayed) return null;
   if (s.displayed.ribbon.length < 2) return null;
   if (!Number.isFinite(s.target.dMin) || s.target.dMin > reachM) return null;
   const m = computeMiss(s, userPt);
   if (!m || !m.foot || !Number.isFinite(m.missRad)) return null;
-  if (m.foot.dt_s < MIN_DT_S) return null;
+  if (m.foot.dt_raw < -PASS_GRACE_S) return null;
   return m;
 }
 
@@ -608,13 +611,15 @@ function nearestFootOnRibbon(userPt, line, steps) {
     const dx = ax[i+1] - ax[i], dy = ay[i+1] - ay[i];
     const lenSq = dx*dx + dy*dy;
     if (lenSq < 1) continue;
-    let t = -(ax[i]*dx + ay[i]*dy) / lenSq;
-    t = Math.max(0, Math.min(1, t));
+    const tRaw = -(ax[i]*dx + ay[i]*dy) / lenSq;
+    const t = Math.max(0, Math.min(1, tRaw));
     const fx = ax[i] + t*dx, fy = ay[i] + t*dy;
     const dist = Math.hypot(fx, fy);
     if (best === null || dist < best.distance_m) {
       const dtA = steps[i].dt_s, dtB = steps[i+1].dt_s;
-      best = { distance_m: dist, dt_s: dtA + t * (dtB - dtA), idx: i, t };
+      // dt_raw extrapolates past the ribbon head: negative once the
+      // transit point is behind the plane (drives the post-pass grace).
+      best = { distance_m: dist, dt_s: dtA + t * (dtB - dtA), dt_raw: dtA + tRaw * (dtB - dtA), idx: i, t };
     }
   }
   return best;
@@ -718,7 +723,7 @@ function updateDiskViz(s, userPt) {
   const arrow = ARROWS[Math.round((((Math.atan2(cyR, cxR) * 180 / Math.PI) + 360) % 360) / 45) % 8];
   const dur = transitDuration(s, m, R);
   disk.sub.innerHTML =
-    `${s.a.t || 'plane'} · ${dims[0]} m @ ${(m.slant_m / 1000).toFixed(1)} km ≈ ${(lenPx / 100).toFixed(2)} R<br>` +
+    `${s.a.t || 'plane'} · ${dims[0]} m @ FL${Math.round((s.a.alt_baro || 0) / 100)} ≈ ${(lenPx / 100).toFixed(2)} R<br>` +
     (missR < 1
       ? `🎯 on disc · ${dur.toFixed(2)} s · miss ${missR.toFixed(2)} R`
       : `❌ off disc ${arrow} · miss ${missR.toFixed(2)} R (${missDeg.toFixed(2)}°)`);
@@ -757,9 +762,28 @@ function clearLayers(s) {
   if (s.layers.band) ribbonGroup.removeLayer(s.layers.band);
   if (s.layers.now) ribbonGroup.removeLayer(s.layers.now);
   if (s.layers.gtrack) ribbonGroup.removeLayer(s.layers.gtrack);
-  if (s.layers.htrack) ribbonGroup.removeLayer(s.layers.htrack);
   if (s.layers.labels) for (const m of s.layers.labels) ribbonGroup.removeLayer(m);
   s.layers = {};
+}
+
+// Flown-path trail for the selected plane — drawn from ADS-B history,
+// independent of reach/active filters so any clicked plane shows where
+// it came from.
+function updateSelectedTrail() {
+  for (const s of acState.values()) {
+    const hist = s.hex === selectedHex ? (s.history || []).map(h => [h.lat, h.lon]) : [];
+    if (hist.length >= 2) {
+      if (!s.trailLayer) {
+        s.trailLayer = L.polyline(hist, { color: s.color, weight: 2.5, opacity: 0.55 })
+          .addTo(ribbonGroup);
+      } else {
+        s.trailLayer.setLatLngs(hist);
+      }
+    } else if (s.trailLayer) {
+      ribbonGroup.removeLayer(s.trailLayer);
+      s.trailLayer = null;
+    }
+  }
 }
 
 function ribbonIsFinite(r) {
@@ -788,9 +812,10 @@ function ensureLayers(s) {
     s.layers.labels = [];
   }
   // Selected aircraft gets:
-  //   - dotted "predicted ground track" polyline (future arc).
-  //   - solid past-trail polyline drawn from history points.
+  //   - dotted "predicted ground track" polyline (future arc),
   //   - permanent tooltip on the now-marker with callsign + FL.
+  // (The flown-path trail is handled by updateSelectedTrail(), independent
+  // of active/reachable status.)
   if (selectedHex === s.hex) {
     if (!s.layers.gtrack) {
       s.layers.gtrack = L.polyline(s.target.track, {
@@ -798,19 +823,6 @@ function ensureLayers(s) {
       }).addTo(ribbonGroup);
     } else {
       s.layers.gtrack.setLatLngs(s.target.track);
-    }
-    const hist = (s.history || []).map(h => [h.lat, h.lon]);
-    if (hist.length >= 2) {
-      if (!s.layers.htrack) {
-        s.layers.htrack = L.polyline(hist, {
-          color: s.color, weight: 2.5, opacity: 0.55,
-        }).addTo(ribbonGroup);
-      } else {
-        s.layers.htrack.setLatLngs(hist);
-      }
-    } else if (s.layers.htrack) {
-      ribbonGroup.removeLayer(s.layers.htrack);
-      s.layers.htrack = null;
     }
     // Permanent label with extra info for the selected plane.
     const fl = Math.round((s.a.alt_baro || 0) / 100);
@@ -821,7 +833,6 @@ function ensureLayers(s) {
       { permanent: true, direction: 'right', offset: [10, 0] });
   } else {
     if (s.layers.gtrack)  { ribbonGroup.removeLayer(s.layers.gtrack);  s.layers.gtrack = null; }
-    if (s.layers.htrack)  { ribbonGroup.removeLayer(s.layers.htrack);  s.layers.htrack = null; }
     // Hover-only label otherwise.
     s.layers.now.unbindTooltip();
     s.layers.now.bindTooltip(s.callsign, { direction: 'right', offset: [10, 0] });
@@ -886,6 +897,7 @@ function render() {
   const userPt = [userLatLng.lat, userLatLng.lng];
 
   planeMarkers();
+  updateSelectedTrail();
 
   let nPass = 0;
   let nReach = 0;
@@ -979,10 +991,7 @@ function render() {
         sub: row.querySelector('[data-sub]'),
         isBest: idx === 0,
       };
-      row.addEventListener('click', () => {
-        selectAircraft(s.hex);
-        if (s.displayed) map.fitBounds(L.latLngBounds(s.displayed.ribbon).pad(0.5));
-      });
+      row.addEventListener('click', () => selectAircraft(s.hex));
     });
   }
 
@@ -1106,7 +1115,7 @@ function tick() {
         const dt = Math.max(0, foot.dt_s);
         const mm = String(Math.floor(dt / 60)).padStart(2, '0');
         const ss = String(Math.round(dt % 60)).padStart(2, '0');
-        s.row.eta.textContent = `T-${mm}:${ss}`;
+        s.row.eta.textContent = foot.dt_raw <= 0.5 ? 'NOW ✨' : `T-${mm}:${ss}`;
 
         const body = getBody();
         const R = BODY_R_RAD[body];
@@ -1154,8 +1163,8 @@ function tick() {
   }
   // ---- Per-frame visibility sync (one source of truth) ----
   // Single pass: re-check each plane against isActiveNow() and bring the
-  // sidebar row and ribbon layers into agreement. A plane that drops below
-  // MIN_DT_S between polls disappears from both places this frame.
+  // sidebar row and ribbon layers into agreement. A plane whose pass aged
+  // beyond PASS_GRACE_S between polls disappears from both places this frame.
   {
     const userPt2 = [userLatLng.lat, userLatLng.lng];
     const R2 = reachM();
@@ -1212,6 +1221,7 @@ async function pollOnce() {
       if (s.lastSeen_ms < cutoff) {
         clearLayers(s);
         if (s.planeMarker) { planeGroup.removeLayer(s.planeMarker); s.planeMarker = null; }
+        if (s.trailLayer) { ribbonGroup.removeLayer(s.trailLayer); s.trailLayer = null; }
         acState.delete(hex);
       }
     }

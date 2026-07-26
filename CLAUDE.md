@@ -143,8 +143,11 @@ Capped at 5 km so a misbehaving turn doesn't paint the entire map.
 - SunCalc's azimuth needs the +π conversion described above.
 - `L.polygon([[NaN,NaN], ...])` throws; sanity-check every ribbon/band
   vertex before constructing layers.
-- The MIN_DT_S threshold lives in **one** const at the top of `index.html`.
-  Anything else duplicating that value should be eliminated.
+- The PASS_GRACE_S threshold lives in **one** const at the top of
+  `index.html`: planes stay active until 20 s *after* their pass (the foot's
+  `dt_raw` goes negative once the transit point is behind the plane) — never
+  gate on time-to-transit or planes vanish at T-0 mid-shoot. Anything else
+  duplicating that value should be eliminated.
 
 ## Build / deploy
 
