@@ -83,3 +83,7 @@ python fetch_waypoints.py
 
 - ADS-B feed is `api.airplanes.live` because it sends `Access-Control-Allow-Origin: *`;
   `api.adsb.lol` does not (same data, just no CORS).
+- Map-marker silhouettes ("airliner" and "lightplane" in `index.html`) are
+  derived from Wikimedia Commons [Airplane silhouette.svg](https://commons.wikimedia.org/wiki/File:Airplane_silhouette_red.svg)
+  and [Airplane GA.svg](https://commons.wikimedia.org/wiki/File:Airplane_GA_Red.svg)
+  by Josh Baumgartner, CC BY-SA 3.0.
