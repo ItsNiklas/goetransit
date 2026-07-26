@@ -83,7 +83,12 @@ python fetch_waypoints.py
 
 - ADS-B feed is `api.airplanes.live` because it sends `Access-Control-Allow-Origin: *`;
   `api.adsb.lol` does not (same data, just no CORS).
-- Map-marker silhouettes ("airliner" and "lightplane" in `index.html`) are
-  derived from Wikimedia Commons [Airplane silhouette.svg](https://commons.wikimedia.org/wiki/File:Airplane_silhouette_red.svg)
-  and [Airplane GA.svg](https://commons.wikimedia.org/wiki/File:Airplane_GA_Red.svg)
-  by Josh Baumgartner, CC BY-SA 3.0.
+- Aircraft silhouettes (`SHAPES` in `index.html`) are derived from the
+  Wikimedia Commons set by Peter James Lowden, CC BY-SA 4.0:
+  [Boeing 737-800](https://commons.wikimedia.org/wiki/File:Boeing_737-800_silhouette.svg),
+  [757-200](https://commons.wikimedia.org/wiki/File:Boeing_757-200_silhouette.svg),
+  [777-200](https://commons.wikimedia.org/wiki/File:Boeing_777-200_silhouette.svg),
+  [747-400](https://commons.wikimedia.org/wiki/File:Boeing_747-400_silhouette.svg),
+  [727-200](https://commons.wikimedia.org/wiki/File:Boeing_727-200_silhouette.svg) and
+  [Cessna 172](https://commons.wikimedia.org/wiki/File:FlyingPete_Icons-Cessna172-withProp.svg).
+  The helicopter icon is our own.
