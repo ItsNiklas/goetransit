@@ -44,7 +44,10 @@ client — only needed if you regenerate the data files.
   (mean; lunar distance varies). Anything < 1 R is "on disc".
 - **Ground shift formula**: observer position = aircraft ground point −
   `(h − z_obs) · cot(elevation) · (sin A, cos A)`. Implemented in
-  `TransitMath.shift()` / `observerFor()`.
+  `TransitMath.shift()` / `observerFor()`. The body direction must be
+  evaluated **at the observer**, not the aircraft (Earth curvature ≈
+  0.06°/7 km ⇒ ~15–20 m ground bias): `ribbon()` and the planner's
+  `transitLine()` do one fixed-point refinement per point.
 - **On-sky angular miss** (`index.html::computeMiss()`): project the ground
   offset (foot→user) and the ground velocity into the sky frame at the body
   (x → increasing azimuth, y → zenith; along-azimuth components foreshorten

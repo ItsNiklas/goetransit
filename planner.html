@@ -231,10 +231,19 @@ async function loadJSON(path, fallback) {
   }
 
   // Flat-elevation 2-point transit line (observer assumed at z_obs).
-  function transitLine(L_ll, W_ll, dh_m, A, e) {
-    const { dE, dN } = shift(dh_m, A, e);
-    const a = offsetLL(L_ll, dE, dN);
-    const b = offsetLL(W_ll, dE, dN);
+  // The body direction differs slightly between the airway point and the
+  // observer standing km away (Earth curvature, ~0.06°/7 km); one
+  // fixed-point refinement per endpoint removes the ~15-20 m ground bias.
+  function transitLine(L_ll, W_ll, dh_m, A, e, t, body) {
+    function endpoint(P) {
+      let { dE, dN } = shift(dh_m, A, e);
+      let o = offsetLL(P, dE, dN);
+      const r = bodyDir(t, body, o[1], o[0]);
+      ({ dE, dN } = shift(dh_m, r.A, r.e));
+      return offsetLL(P, dE, dN);
+    }
+    const a = endpoint(L_ll);
+    const b = endpoint(W_ll);
     return [[a[1], a[0]], [b[1], b[0]]];
   }
 
@@ -340,7 +349,7 @@ async function loadJSON(path, fallback) {
       // Fan
       FAN_FLS.forEach(fl => {
         const dh = flToMeters(fl) - zObs;
-        const line = transitLine(L_ll, W_ll, dh, A, e);
+        const line = transitLine(L_ll, W_ll, dh, A, e, t, body);
         const p = L.polyline(line, { color: '#06f', weight: 2, opacity: 0.25 });
         p.bindTooltip(`FL${fl}`, { sticky: true });
         fanLayers.push(p.addTo(transitGroup));
@@ -348,7 +357,7 @@ async function loadJSON(path, fallback) {
       // Selected FL
       const hSel = flToMeters(selFL);
       const dhSel = hSel - zObs;
-      const lineSel = transitLine(L_ll, W_ll, dhSel, A, e);
+      const lineSel = transitLine(L_ll, W_ll, dhSel, A, e, t, body);
       selLayer = L.polyline(lineSel, { color: '#f70', weight: 4, opacity: 0.9 })
         .bindTooltip(`FL${selFL} transit line (obs @ ${zObs} m)`,
                      { permanent: true, direction: 'top' })

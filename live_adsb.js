@@ -88,10 +88,19 @@
       const pred = predict(a, dt);
       if (!Number.isFinite(pred.lat) || !Number.isFinite(pred.lon) || !Number.isFinite(pred.alt_m)) continue;
       const t = new Date(t0_ms + dt * 1000);
-      const { A, e } = bodyDir(t, body, pred.lat, pred.lon);
+      // First guess evaluates the body at the aircraft; the observer stands
+      // several km away where the elevation differs by ~0.06°/7 km (Earth
+      // curvature), which would bias the ribbon by ~15-20 m on the ground.
+      // One fixed-point refinement at the guessed observer position leaves
+      // a residual in the centimetres.
+      let { A, e } = bodyDir(t, body, pred.lat, pred.lon);
+      if (!Number.isFinite(e) || e <= 0.02) continue;
+      let g = observerFor(pred.lat, pred.lon, pred.alt_m, A, e, zObs);
+      if (!Number.isFinite(g[0]) || !Number.isFinite(g[1])) continue;
+      ({ A, e } = bodyDir(t, body, g[1], g[0]));
       if (!Number.isFinite(e) || e <= 0.02) continue;
       aboveAny = true;
-      const g = observerFor(pred.lat, pred.lon, pred.alt_m, A, e, zObs);
+      g = observerFor(pred.lat, pred.lon, pred.alt_m, A, e, zObs);
       if (!Number.isFinite(g[0]) || !Number.isFinite(g[1])) continue;
       const sigma_m = sigmaPerp(a, dt, e);
       if (!Number.isFinite(sigma_m)) continue;
