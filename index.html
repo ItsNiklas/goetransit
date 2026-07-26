@@ -663,7 +663,7 @@ const DEFAULT_DIMS = [40, 36];
 
 const disk = {
   card: $('disk-card'), title: $('disk-title'), cs: $('disk-cs'),
-  body: $('disk-body'), chord: $('disk-chord'),
+  svg: $('disk-svg'), body: $('disk-body'), chord: $('disk-chord'),
   plane: $('disk-plane'), sub: $('disk-sub'),
 };
 
@@ -690,6 +690,7 @@ function updateDiskViz(s, userPt) {
   if (!m || !m.sky || !Number.isFinite(m.missRad)) {
     disk.plane.style.display = 'none';
     disk.chord.style.display = 'none';
+    disk.svg.setAttribute('viewBox', '-130 -130 260 260');
     disk.sub.textContent = 'no transit line in the window 🚫';
     return;
   }
@@ -711,17 +712,23 @@ function updateDiskViz(s, userPt) {
   const dims = TYPE_DIMS[(s.a.t || '').toUpperCase()] || DEFAULT_DIMS;
   const lenPx = dims[0] / m.slant_m / R * 100;
   const spanPx = dims[1] / m.slant_m / R * 100;
-  const inView = Math.hypot(px, py) <= 122;
+  // Zoom the view out (disc shrinks, at most 2×) so a near-miss silhouette
+  // stays visible even when it doesn't touch the disc; only beyond 2× does
+  // the plane leave the frame and the caption arrow take over.
+  const zoom = Math.min(2, Math.max(1, (Math.hypot(px, py) + lenPx / 2 + 10) / 130));
+  const half = Math.round(130 * zoom);
+  disk.svg.setAttribute('viewBox', `${-half} ${-half} ${half * 2} ${half * 2}`);
+  const inView = Math.hypot(px, py) <= half - 8;
   if (inView) {
     disk.plane.style.display = '';
     disk.plane.setAttribute('transform',
       `translate(${px.toFixed(1)} ${py.toFixed(1)}) rotate(${(-phi * 180 / Math.PI).toFixed(1)}) scale(${lenPx.toFixed(1)} ${spanPx.toFixed(1)})`);
     const sx = vhx, sy = -vhy;
     disk.chord.style.display = '';
-    disk.chord.setAttribute('x1', (px - sx * 400).toFixed(0));
-    disk.chord.setAttribute('y1', (py - sy * 400).toFixed(0));
-    disk.chord.setAttribute('x2', (px + sx * 400).toFixed(0));
-    disk.chord.setAttribute('y2', (py + sy * 400).toFixed(0));
+    disk.chord.setAttribute('x1', (px - sx * 600).toFixed(0));
+    disk.chord.setAttribute('y1', (py - sy * 600).toFixed(0));
+    disk.chord.setAttribute('x2', (px + sx * 600).toFixed(0));
+    disk.chord.setAttribute('y2', (py + sy * 600).toFixed(0));
   } else {
     disk.plane.style.display = 'none';
     disk.chord.style.display = 'none';
@@ -734,7 +741,8 @@ function updateDiskViz(s, userPt) {
     `${s.a.t || 'plane'} · ${dims[0]} m @ FL${Math.round((s.a.alt_baro || 0) / 100)} ≈ ${(lenPx / 100).toFixed(2)} R<br>` +
     (missR < 1
       ? `🎯 on disc · ${dur.toFixed(2)} s · miss ${missR.toFixed(2)} R`
-      : `❌ off disc ${arrow} · miss ${missR.toFixed(2)} R (${missDeg.toFixed(2)}°)`);
+      : `❌ off disc ${arrow} · miss ${missR.toFixed(2)} R (${missDeg.toFixed(2)}°)`) +
+    (zoom > 1.02 ? ` · 🔍${zoom.toFixed(1)}×` : '');
 }
 
 // ---- per-aircraft rendering ----
@@ -1013,6 +1021,7 @@ function render() {
 
   // Selected-plane diagnostics: raw vs smoothed kinematics, which smoothing
   // branch fired, and the ribbon parameters that came out of it.
+  // Self-explanatory labels; hover any line for the full story.
   const sel = selectedHex !== null ? acState.get(selectedHex) : null;
   if (sel && sel.a) {
     const raw = sel.a.track_rate ?? 0;
@@ -1020,15 +1029,24 @@ function render() {
     const meta = sel.effMeta || {};
     const t = sel.target;
     const st = t && t.steps.length ? t.steps : null;
+    const vsFpm = Math.round(sel.a.baro_rate ?? 0);
     ctl.debug.style.display = '';
     ctl.debug.innerHTML =
-      `<b>${sel.callsign}</b> · ${sel.hex} · ${sel.a.t || '?'}<br>` +
-      `gs ${Math.round(sel.a.gs ?? 0)} kt · FL${Math.round((sel.a.alt_baro || 0) / 100)} · ` +
-      `vs ${Math.round(sel.a.baro_rate ?? 0)} fpm · seen_pos ${(sel.a.seen_pos ?? 0).toFixed(1)} s<br>` +
-      `ω raw ${raw.toFixed(2)} → eff ${eff.toFixed(2)} °/s · ${meta.mode || '—'}` +
-      (meta.ratio != null ? `<br>chord/path ${meta.ratio.toFixed(4)} · hist ${sel.history.length}` : `<br>hist ${sel.history.length}`) +
-      (t ? `<br>step ${t.stepSec} s · ${t.ribbon.length} pts · dMin ${Number.isFinite(t.dMin) ? (t.dMin / 1000).toFixed(1) + ' km' : '∞'}` : '') +
-      (st ? `<br>σ ${Math.round(st[0].sigma_m)} → ${Math.round(st[st.length - 1].sigma_m)} m over window` : '');
+      `🐞 <b>${sel.callsign}</b> · ${sel.hex} · ${sel.a.t || '?'}<br>` +
+      `<span title="ground speed · barometric flight level · vertical rate · age of the newest ADS-B position fix">` +
+      `${Math.round(sel.a.gs ?? 0)} kt · FL${Math.round((sel.a.alt_baro || 0) / 100)} · ` +
+      `${vsFpm === 0 ? 'level' : `${vsFpm > 0 ? '↗' : '↘'} ${Math.abs(vsFpm)} fpm`} · ` +
+      `data ${(sel.a.seen_pos ?? 0).toFixed(1)} s old</span><br>` +
+      `<span title="turn rate as reported by ADS-B → the smoothed value the prediction actually uses (noisy rates below 1 °/s count as flying straight). In brackets: which smoothing branch decided.">` +
+      `turn raw ${raw.toFixed(2)} → using ${eff.toFixed(2)} °/s (${meta.mode || '—'})</span><br>` +
+      (meta.ratio != null
+        ? `<span title="straight-line distance ÷ actually flown path over the last ~90 s of fixes; 1.0000 = perfectly straight, ≥ ${STRAIGHT_RATIO} is treated as straight flight">straightness ${meta.ratio.toFixed(4)}</span> · `
+        : '') +
+      `<span title="ADS-B position fixes kept for smoothing (~6 min max)">${sel.history.length} fixes</span>` +
+      (t ? `<br><span title="the predicted observer line is sampled every ${t.stepSec} s across the prediction window (turning planes get finer steps)">ribbon ${t.ribbon.length} pts × ${t.stepSec} s</span>` +
+           (Number.isFinite(t.dMin) ? ` · <span title="closest the transit line comes to your position">${(t.dMin / 1000).toFixed(1)} km from you</span>` : '')
+         : '') +
+      (st ? `<br><span title="half-width of the shaded confidence band: 10 m floor ⊕ data-age drift ⊕ turn-rate drift ⊕ altitude error, growing along the window">band σ ±${Math.round(st[0].sigma_m)} m now → ±${Math.round(st[st.length - 1].sigma_m)} m at +${Math.round(st[st.length - 1].dt_s / 60)} min</span>` : '');
   } else {
     ctl.debug.style.display = 'none';
   }
