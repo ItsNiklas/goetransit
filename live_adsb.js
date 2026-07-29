@@ -144,7 +144,13 @@
     return true;
   }
 
-  window.LiveADSB = {
+  const api = {
     pollAdsb, passes, predict, ribbon, hexColor, minDist, sigmaPerp,
   };
+
+  // Dual export — see the note in transit_math.js. The harness must assign
+  // globalThis.TransitMath before requiring this file, because the destructure at
+  // the top of the IIFE runs at load time.
+  if (typeof module !== 'undefined' && typeof module.exports === 'object') module.exports = api;
+  if (typeof window !== 'undefined') window.LiveADSB = api;
 })();

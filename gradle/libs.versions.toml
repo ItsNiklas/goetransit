@@ -1,0 +1,64 @@
+[versions]
+# Toolchain. AGP is deliberately held on the 8.x line: Kotlin Multiplatform 2.4.x
+# supports AGP 8.5.2-9.1.0, and staying on 8.x keeps the classic
+# `com.android.library` + `androidTarget()` DSL instead of AGP 9's brand-new
+# `com.android.kotlin.multiplatform.library` plugin.
+agp = "8.13.2"
+kotlin = "2.4.10"
+compose = "1.11.1"
+composeMaterial3 = "1.11.0-alpha07"
+
+# SDK levels. Platform 36 + build-tools 36.0.0 were installed into
+# /home/bauer/android-sdk for this project. Google Play requires targetSdk >= 36
+# from 2026-08-31. minSdk 24 clears play-services-maps 20.0.0.
+compileSdk = "36"
+minSdk = "24"
+targetSdk = "36"
+
+coroutines = "1.11.0"
+serialization = "1.11.0"
+ktor = "3.5.1"
+
+# Google Maps: the raw Maps SDK, NOT maps-compose. maps-compose 8.4.0 declares
+# minCompileSdk=37 and drags androidx.core 1.19.0 (minCompileSdk=37, minAGP=9.1.0),
+# and it would only wrap ~130 lines of MapView lifecycle for us because every
+# dynamic overlay is a retained native map object mutated in place.
+playServicesMaps = "20.0.0"
+playServicesLocation = "21.4.0"
+
+androidxActivity = "1.10.1"
+androidxLifecycle = "2.8.7"
+
+[libraries]
+# Compose Multiplatform artifacts are referenced by explicit coordinate rather than
+# through the plugin's `compose.runtime` accessors: as of CMP 1.11.1 those accessors
+# carry DeprecationLevel.ERROR ("Specify dependency directly").
+compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
+compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose" }
+compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose" }
+# Material3 ships decoupled from the Compose Multiplatform BOM and is still on an
+# alpha line even though CMP 1.11.1 itself is stable.
+compose-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "composeMaterial3" }
+
+kotlinx-coroutines-core ={ module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+
+ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
+ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
+ktor-client-js = { module = "io.ktor:ktor-client-js", version.ref = "ktor" }
+
+play-services-maps = { module = "com.google.android.gms:play-services-maps", version.ref = "playServicesMaps" }
+play-services-location = { module = "com.google.android.gms:play-services-location", version.ref = "playServicesLocation" }
+
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidxActivity" }
+androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "androidxLifecycle" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "compose" }
+compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

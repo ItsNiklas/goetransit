@@ -4,6 +4,23 @@ __pycache__/
 # Secrets — never commit
 credentials.json
 .env*
+# holds sdk.dir + MAPS_API_KEY_ANDROID
+local.properties
+
+# Gradle / Kotlin / Android build output
+.gradle/
+build/
+.kotlin/
+captures/
+*.hprof
+
+# IDE
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# NOTE: kotlin-js-store/yarn.lock IS committed — it pins the wasm/JS toolchain.
 
 # Runtime artefacts
 data/cache/

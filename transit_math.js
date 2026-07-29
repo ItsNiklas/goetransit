@@ -1,5 +1,6 @@
-// Shared math used by both index.html and live.html.
-// Plain global (no module system) — load before any consumer script.
+// Shared transit geometry. Consumed by planner.html as a browser global, and by the
+// Node parity harness under tools/ as a CommonJS module (see the footer).
+// In the browser, load this before any consumer script.
 
 (function () {
   const FT_PER_M = 3.28084;
@@ -49,8 +50,15 @@
     return offsetLL([lonA, latA], dE, dN);
   }
 
-  window.TransitMath = {
+  const api = {
     FT_PER_M,
     bodyDir, shift, offsetLL, flToMeters, haversine, observerFor,
   };
+
+  // Dual export. planner.html loads this as a plain browser global; the Node parity
+  // harness requires it. `bodyDir`'s bare `SunCalc` reference resolves off the
+  // global scope in both environments, so the harness only has to assign
+  // globalThis.SunCalc before calling in.
+  if (typeof module !== 'undefined' && typeof module.exports === 'object') module.exports = api;
+  if (typeof window !== 'undefined') window.TransitMath = api;
 })();
