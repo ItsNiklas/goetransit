@@ -4,8 +4,13 @@ __pycache__/
 # Secrets — never commit
 credentials.json
 .env*
-# holds sdk.dir + MAPS_API_KEY_ANDROID
+# holds sdk.dir, MAPS_API_KEY_ANDROID and the release signing passwords
 local.properties
+# Release signing key. Back this up somewhere safe and outside the repo: replacing it
+# changes the certificate SHA-1, which means a new Maps key restriction and forces
+# every existing install to be uninstalled before it can be updated.
+*.keystore
+*.jks
 
 # Gradle / Kotlin / Android build output
 .gradle/
